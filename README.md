@@ -1,66 +1,51 @@
 # blitzkit-rust
 
-An offline tank stats viewer for World of Tanks Blitz, written in Rust with egui.
-Inspired by [BlitzKit](https://github.com/blitzkit/blitzkit), but it shares no code with it.
-It reads the data straight from your local game install, so it needs no servers and no internet.
+**every wotb tank stat. offline. one exe.**
 
-Built with Claude.
+ur pc already has all the data. it's sitting in ur blitz folder. so why open a website that needs servers + donations to stay alive? this just reads the game files directly and shows u everything. no server, no internet, no account. new patch drops? reopen the app, done.
 
-Licensed under AGPL-3.0, the same license as BlitzKit. The `.sc2`/`.scg` model reader
-in `src/dava.rs` is a Rust port of BlitzKit's reader (`packages/core/src/streams`).
+think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app that lives on ur pc. built w/ Claude.
 
-## What it does
+## what u get
 
-- Finds your Blitz install (Steam libraries, or paste the folder path)
-- Decodes the game's `.dvpl` files (LZ4 + CRC32 footer)
-- Lists every tank with tier, class, nation and tech tree / premium filters
+**tankopedia**
+- price, sell price, research xp, tank id, full tech tree line w/ total xp + credits
+- any module combo, any shell, stock/top in one click
+- equipment, provisions, consumables. pick them and the numbers actually change
+- dpm, alpha, pen (+ @500m), reload, clip/autoreloader, aim, disp + every penalty, gun dep/elev + rear
+- speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
+- every stat ranked vs same tier + class, same tier, or all tanks
+- armor angle calc for ur shell
 
-### Tankopedia
+**armor inspector** (new, still testing on real models)
+- the tank's real collision model from the game files. drag to rotate, scroll to zoom
+- colored for ur shell: green pens, red doesn't, magenta bounces, orange HE splash
+- hover any plate: thickness, angle, effective armor, 2/3 caliber rule, % to pen
 
-- Overview: nation, class, tier, type, purchase and sale price, research XP, tank ID
-- Tech tree line from tier I with total XP and credits, plus what the tank leads to
-- Stock / top / any module setup, any shell
-- Equipment (per-tank preset from the game files), provisions and consumables,
-  with their effects applied to the numbers
-- Firepower: DPM, damage, module damage, pen (and at 500 m), reload, clip and
-  autoreloader info, caliber, normalization, ricochet, velocity, range, ammo,
-  aim time, dispersion and all dispersion penalties, gun and rear depression/elevation
-- Maneuverability: speed, engine power, weight, power to weight per terrain,
-  terrain resistance, turret and hull traverse per terrain
-- Survivability: health (hull + turret), fire chance, view range, camo still,
-  moving and while shooting, crew
-- Each stat ranked against tier + class, the whole tier, or all tanks
-- Armor angle calculator for the chosen shell (normalization, ricochet)
+**compare**
+- up to 6 tanks side by side, best stat goes green
 
-### Armor inspector
-
-- The tank's real collision model from the game, rotatable and zoomable
-- Colored by whether your chosen shell gets through at that angle: green pens,
-  red doesn't, magenta ricochets, orange is HE splash, spaced armor shown on top
-- Or colored by raw thickness
-- Hover any plate for thickness, impact angle, effective armor, the 2- and
-  3-caliber rules and the chance to pen
-- Penetration math ported from BlitzKit's armor shaders
-
-### Compare
-
-- Up to 6 tanks side by side, best value highlighted
-
-## Download
-
-Grab `blitzkit-rust.exe` from the latest release, or from the artifacts of the latest
-`build` workflow run. Then run it and point it at the folder that has `wotblitz.exe`.
-
-## Build it yourself
+## how
 
 ```
-cargo build --release
+blitz folder -> .dvpl -> crc check + lz4 -> xml/yaml -> rust -> egui
 ```
 
-## Notes
+every `.dvpl` ends w/ a 20 byte footer (orig size, packed size, crc32, type, "DVPL"). cut it, decompress, it's plain xml. 3d models are DAVA `.sc2`/`.scg`, reader ported from blitzkit. one thread per nation.
 
-- Numbers start from the base values in the game files. Equipment, provisions and active
-  consumables are applied when you pick them. Crew skills and crew level boosts
-  (ventilation, rations) are not modeled yet.
-- DPM for autoreloaders uses the average of their per-shell reloads.
-- Game data belongs to Wargaming. Nothing from the game is in this repo; the app reads your own install.
+## get it
+
+grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
+
+build urself: `cargo build --release`. or don't, github actions builds the exe on every push.
+
+## notes
+
+- numbers = base game values + whatever equipment/provisions/consumables u pick
+- crew skills not in yet, so blitzkit shows better reload etc (it assumes maxed crew)
+- autoreloader dpm = avg of its per-shell reloads
+- game data belongs to wargaming. none of it is in this repo, the app only reads ur own install
+
+## license
+
+AGPL-3.0, same as blitzkit. the model reader (`src/dava.rs`) and pen math (`src/armor.rs`) are ported from blitzkit, credit to them.
