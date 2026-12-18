@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use roxmltree::{Document, Node};
 
 use crate::dvpl;
+use crate::mods::{self, Catalog, Mods};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Class {
@@ -26,7 +27,32 @@ impl Class {
             Class::Unknown => "?",
         }
     }
+    /// the class names used inside the game files
+    pub fn game_tag(self) -> &'static str {
+        match self {
+            Class::Light => "lightTank",
+            Class::Medium => "mediumTank",
+            Class::Heavy => "heavyTank",
+            Class::TankDestroyer => "AT-SPG",
+            Class::Unknown => "",
+        }
+    }
     pub const ALL: [Class; 4] = [Class::Light, Class::Medium, Class::Heavy, Class::TankDestroyer];
+}
+
+pub fn nation_label(n: &str) -> String {
+    match n {
+        "usa" => "U.S.A.".into(),
+        "ussr" => "U.S.S.R.".into(),
+        "uk" => "U.K.".into(),
+        "germany" => "Germany".into(),
+        "france" => "France".into(),
+        "china" => "China".into(),
+        "japan" => "Japan".into(),
+        "european" => "European".into(),
+        "other" => "Mercenaries".into(),
+        other => other.to_string(),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -39,6 +65,9 @@ pub struct Shell {
     pub pen_near: f64,
     pub pen_far: f64,
     pub speed: f64,
+    pub normalization: f64,
+    pub ricochet: f64,
+    pub max_distance: f64,
 }
 
 impl Shell {
@@ -61,46 +90,61 @@ pub struct Clip {
     pub rate: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RearPitch {
+    pub elevation: f64,
+    pub depression: f64,
+    /// half-width of the rear zone in degrees
+    pub arc: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Gun {
     pub name: String,
     pub tier: u32,
-    pub reload: f64,
-    /// raw reload text when the game gives several values (autoreloaders)
-    pub reload_raw: String,
+    /// all reload values; more than one means an autoreloader
+    pub reloads: Vec<f64>,
     pub aim_time: f64,
     pub dispersion: f64,
+    pub disp_turret: f64,
+    pub disp_after_shot: f64,
+    pub disp_damaged: f64,
     pub depression: f64,
     pub elevation: f64,
+    pub rear: Option<RearPitch>,
     pub max_ammo: u32,
     pub weight: f64,
+    pub invis_at_shot: f64,
     pub clip: Option<Clip>,
+    pub tags: Vec<String>,
     pub shells: Vec<Shell>,
 }
 
-impl Gun {
-    pub fn is_autoreloader(&self) -> bool {
-        self.reload_raw.split_whitespace().count() > 1
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GunType {
+    Regular,
+    Clip,
+    Autoreloader,
+}
 
-    /// Damage per minute with the given shell. Autoreloaders use the average
-    /// of their per-shell reloads, which is close enough for comparing.
-    pub fn dpm(&self, shell: &Shell) -> f64 {
-        let reloads: Vec<f64> = self
-            .reload_raw
-            .split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        if reloads.len() > 1 {
-            let cycle: f64 = reloads.iter().sum();
-            return shell.damage * reloads.len() as f64 * 60.0 / cycle;
+impl GunType {
+    pub fn label(self) -> &'static str {
+        match self {
+            GunType::Regular => "Regular",
+            GunType::Clip => "Autoloader (clip)",
+            GunType::Autoreloader => "Autoreloader",
         }
-        match self.clip {
-            Some(c) if c.count > 1 => {
-                let intra = (c.count - 1) as f64 * 60.0 / c.rate.max(1.0);
-                shell.damage * c.count as f64 * 60.0 / (self.reload + intra)
-            }
-            _ => shell.damage * 60.0 / self.reload.max(0.01),
+    }
+}
+
+impl Gun {
+    pub fn gun_type(&self) -> GunType {
+        if self.reloads.len() > 1 {
+            GunType::Autoreloader
+        } else if self.clip.is_some_and(|c| c.count > 1) {
+            GunType::Clip
+        } else {
+            GunType::Regular
         }
     }
 }
@@ -113,6 +157,7 @@ pub struct Turret {
     pub traverse: f64,
     pub view_range: f64,
     pub weight: f64,
+    pub invis_factor: f64,
     pub guns: Vec<Gun>,
 }
 
@@ -131,12 +176,17 @@ pub struct Chassis {
     pub tier: u32,
     pub traverse: f64,
     pub weight: f64,
+    /// hard, medium, soft ground resistance (lower is better)
+    pub terrain: [f64; 3],
+    pub disp_move: f64,
+    pub disp_rotation: f64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Tank {
     pub nation: String,
     pub key: String,
+    pub id: u32,
     pub name: String,
     pub tier: u32,
     pub class: Class,
@@ -144,6 +194,18 @@ pub struct Tank {
     pub collector: bool,
     /// test, deprecated or not in production
     pub hidden: bool,
+    pub tags: Vec<String>,
+    pub price: f64,
+    pub price_gold: bool,
+    /// XP to research this tank from its parent in the tech tree
+    pub research_xp: Option<f64>,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    unlock_targets: Vec<(String, f64)>,
+    pub crew: Vec<String>,
+    pub equipment_preset: String,
+    pub consumable_slots: u32,
+    pub provision_slots: u32,
     pub hull_hp: f64,
     pub hull_weight: f64,
     pub other_weight: f64,
@@ -166,15 +228,54 @@ pub struct Loadout {
     pub shell: usize,
 }
 
+/// Every number on the tank page, after modules and equipment are applied.
+pub struct Stats<'a> {
+    pub turret: &'a Turret,
+    pub gun: &'a Gun,
+    pub shell: Option<&'a Shell>,
+    pub gun_type: GunType,
+
+    pub hp: f64,
+    pub weight_t: f64,
+    pub power: f64,
+    pub power_to_weight: f64,
+    pub dpm: f64,
+    pub damage: f64,
+    pub pen_near: f64,
+    pub pen_far: f64,
+    pub shell_speed: f64,
+    /// single reload, clip reload, or average for autoreloaders
+    pub reload: f64,
+    pub reloads: Vec<f64>,
+    pub intra_clip: Option<f64>,
+    pub aim_time: f64,
+    pub dispersion: f64,
+    pub disp_move: f64,
+    pub disp_rotation: f64,
+    pub disp_turret: f64,
+    pub disp_after_shot: f64,
+    pub disp_damaged: f64,
+    pub depression: f64,
+    pub elevation: f64,
+    pub rear: Option<RearPitch>,
+    pub speed_forward: f64,
+    pub speed_backward: f64,
+    pub terrain: [f64; 3],
+    pub hull_traverse: f64,
+    pub turret_traverse: f64,
+    pub view_range: f64,
+    pub camo_still: f64,
+    pub camo_moving: f64,
+    pub camo_shot_still: f64,
+    pub camo_shot_moving: f64,
+    pub fire_chance: f64,
+}
+
 impl Tank {
     /// The fully upgraded setup (last module of each kind).
     pub fn top_loadout(&self) -> Loadout {
         let turret = self.turrets.len().saturating_sub(1);
-        let gun = self
-            .turrets
-            .get(turret)
-            .map(|t| t.guns.len().saturating_sub(1))
-            .unwrap_or(0);
+        let gun = self.turrets.get(turret).map(|t| t.guns.len().saturating_sub(1)).unwrap_or(0);
         Loadout {
             turret,
             gun,
@@ -184,71 +285,205 @@ impl Tank {
         }
     }
 
-    pub fn stats(&self, l: Loadout) -> Option<Stats<'_>> {
+    /// The stock setup (first module of each kind).
+    pub fn stock_loadout(&self) -> Loadout {
+        Loadout::default()
+    }
+
+    /// The id the game and Wargaming's API use: (list id << 8) | (nation << 4) | 1
+    pub fn tank_id(&self) -> Option<u32> {
+        let nation = match self.nation.as_str() {
+            "ussr" => 0,
+            "germany" => 1,
+            "usa" => 2,
+            "china" => 3,
+            "france" => 4,
+            "uk" => 5,
+            "japan" => 6,
+            "other" => 7,
+            "european" => 8,
+            _ => return None,
+        };
+        Some((self.id << 8) | (nation << 4) | 1)
+    }
+
+    pub fn is_tech_tree(&self) -> bool {
+        !(self.premium || self.collector)
+    }
+
+    pub fn type_label(&self) -> &'static str {
+        if self.collector {
+            "Collector"
+        } else if self.premium {
+            "Premium"
+        } else {
+            "Tech tree"
+        }
+    }
+
+    /// Tags the game checks in consumable/provision filters.
+    pub fn extended_tags(&self, l: Loadout) -> Vec<String> {
+        let mut t = self.tags.clone();
+        if let Some(g) = self.turrets.get(l.turret).and_then(|t| t.guns.get(l.gun)) {
+            t.extend(g.tags.iter().cloned());
+            if g.gun_type() == GunType::Clip {
+                t.push("clip".into());
+            }
+        }
+        t
+    }
+
+    pub fn stats(&self, l: Loadout, m: &Mods) -> Option<Stats<'_>> {
         let turret = self.turrets.get(l.turret)?;
         let gun = turret.guns.get(l.gun)?;
         let engine = self.engines.get(l.engine)?;
         let chassis = self.chassis.get(l.chassis)?;
         let shell = gun.shells.get(l.shell).or(gun.shells.first());
-        let weight_kg = self.hull_weight
-            + self.other_weight
-            + turret.weight
-            + gun.weight
-            + engine.weight
-            + chassis.weight;
+        let gun_type = gun.gun_type();
+
+        let weight_kg =
+            self.hull_weight + self.other_weight + turret.weight + gun.weight + engine.weight + chassis.weight;
+        let weight_t = weight_kg / 1000.0;
+        let power = engine.power * m.power_f;
+
+        // reload: factor (rammer), then reload-speed bonuses (berserk)
+        let speedup = 1.0 + m.reload_speed_pct / 100.0;
+        let reloads: Vec<f64> = gun.reloads.iter().map(|r| r * m.reload_f / speedup).collect();
+        let clip_reload_f = if gun_type == GunType::Clip { m.clip_reload_f } else { 1.0 };
+        let reload = match gun_type {
+            GunType::Autoreloader => reloads.iter().sum::<f64>() / reloads.len() as f64,
+            _ => reloads.first().copied().unwrap_or(0.0) * clip_reload_f,
+        };
+        let intra_clip = match (gun_type, gun.clip) {
+            (GunType::Clip, Some(c)) => Some(60.0 / c.rate.max(1.0)),
+            _ => None,
+        };
+
+        let damage = shell.map(|s| s.damage).unwrap_or(0.0);
+        let dpm = match (gun_type, gun.clip) {
+            (GunType::Autoreloader, _) => {
+                let cycle: f64 = reloads.iter().sum();
+                damage * reloads.len() as f64 * 60.0 / cycle.max(0.01)
+            }
+            (GunType::Clip, Some(c)) => {
+                let intra = (c.count - 1) as f64 * 60.0 / c.rate.max(1.0);
+                damage * c.count as f64 * 60.0 / (reload + intra)
+            }
+            _ => damage * 60.0 / reload.max(0.01),
+        };
+
+        let (pen_near, pen_far) = match shell {
+            Some(s) => {
+                let bonus = 1.0 + m.pen_pct(&s.kind) / 100.0;
+                let near = s.pen_near * bonus;
+                let drop = (s.pen_near - s.pen_far) * bonus * m.pen_drop_f;
+                (near, near - drop)
+            }
+            None => (0.0, 0.0),
+        };
+
+        let terrain = [
+            chassis.terrain[0] / m.terrain_f[0],
+            chassis.terrain[1] / m.terrain_f[1],
+            chassis.terrain[2] / m.terrain_f[2],
+        ];
+        let class = self.class.game_tag();
+        let camo_base_still = self.camo_still * turret.invis_factor;
+        let camo_base_moving = self.camo_moving * turret.invis_factor;
+        let camo_still = camo_base_still + m.camo_still_add(class);
+        let camo_moving = camo_base_moving + m.camo_moving_add(class);
+
         Some(Stats {
-            hp: self.hull_hp + turret.hp,
-            weight_t: weight_kg / 1000.0,
-            power_to_weight: engine.power / (weight_kg / 1000.0).max(0.001),
-            dpm: shell.map(|s| gun.dpm(s)).unwrap_or(0.0),
             turret,
             gun,
-            engine,
-            chassis,
             shell,
+            gun_type,
+            hp: (self.hull_hp + turret.hp) * m.hp_f,
+            weight_t,
+            power,
+            power_to_weight: power / weight_t.max(0.001),
+            dpm,
+            damage,
+            pen_near,
+            pen_far,
+            shell_speed: shell.map(|s| s.speed * m.shell_speed_f).unwrap_or(0.0),
+            reload,
+            reloads,
+            intra_clip,
+            aim_time: gun.aim_time * m.aim_f,
+            dispersion: gun.dispersion * m.dispersion_f,
+            disp_move: chassis.disp_move * m.disp_factor_f,
+            disp_rotation: chassis.disp_rotation * m.disp_factor_f,
+            disp_turret: gun.disp_turret * m.disp_factor_f,
+            disp_after_shot: gun.disp_after_shot,
+            disp_damaged: gun.disp_damaged,
+            depression: gun.depression + m.pitch_down,
+            elevation: gun.elevation + m.pitch_up,
+            rear: gun.rear,
+            speed_forward: self.speed_forward + m.speed_fwd_add,
+            speed_backward: self.speed_backward + m.speed_bwd_add,
+            terrain,
+            hull_traverse: chassis.traverse * m.hull_traverse_f,
+            turret_traverse: turret.traverse * m.turret_traverse_f,
+            view_range: turret.view_range * (1.0 + m.view_pct(class) / 100.0),
+            camo_still,
+            camo_moving,
+            camo_shot_still: camo_still * gun.invis_at_shot,
+            camo_shot_moving: camo_moving * gun.invis_at_shot,
+            fire_chance: engine.fire_chance,
         })
     }
-}
-
-pub struct Stats<'a> {
-    pub hp: f64,
-    pub weight_t: f64,
-    pub power_to_weight: f64,
-    pub dpm: f64,
-    pub turret: &'a Turret,
-    pub gun: &'a Gun,
-    pub engine: &'a Engine,
-    pub chassis: &'a Chassis,
-    pub shell: Option<&'a Shell>,
 }
 
 pub struct Db {
     pub version: String,
     pub tanks: Vec<Tank>,
     pub nations: Vec<String>,
+    pub catalog: Catalog,
     pub warnings: Vec<String>,
+}
+
+impl Db {
+    /// Tanks from tier I up to `i` along the research line.
+    pub fn research_line(&self, i: usize) -> Vec<usize> {
+        let mut line = vec![i];
+        let mut cur = i;
+        while let Some(p) = self.tanks[cur].parent {
+            if line.contains(&p) {
+                break;
+            }
+            line.push(p);
+            cur = p;
+        }
+        line.reverse();
+        line
+    }
 }
 
 // ---------------------------------------------------------------- xml helpers
 
-fn elems<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+pub(crate) fn elems<'a, 'i>(n: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     n.children().filter(|c| c.is_element())
 }
 
-fn child<'a, 'i>(n: Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {
+pub(crate) fn child<'a, 'i>(n: Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {
     elems(n).find(|c| c.has_tag_name(tag))
 }
 
-fn text<'a>(n: Node<'a, '_>) -> &'a str {
+pub(crate) fn text<'a>(n: Node<'a, '_>) -> &'a str {
     n.text().map(str::trim).unwrap_or("")
 }
 
-fn child_text<'a>(n: Node<'a, '_>, tag: &str) -> Option<&'a str> {
+pub(crate) fn child_text<'a>(n: Node<'a, '_>, tag: &str) -> Option<&'a str> {
     child(n, tag).map(text).filter(|s| !s.is_empty())
 }
 
-fn num(n: Node, tag: &str) -> Option<f64> {
+pub(crate) fn num(n: Node, tag: &str) -> Option<f64> {
     child_text(n, tag)?.split_whitespace().next()?.parse().ok()
+}
+
+pub(crate) fn nums(s: &str) -> Vec<f64> {
+    s.split_whitespace().filter_map(|p| p.parse().ok()).collect()
 }
 
 /// Looks in the vehicle's own node first, then the shared component node.
@@ -262,6 +497,13 @@ fn mtext<'a>(v: Node<'a, '_>, s: Option<Node<'a, '_>>, tag: &str) -> Option<&'a 
 
 fn mchild<'a, 'i>(v: Node<'a, 'i>, s: Option<Node<'a, 'i>>, tag: &str) -> Option<Node<'a, 'i>> {
     child(v, tag).or_else(|| s.and_then(|s| child(s, tag)))
+}
+
+/// Nested lookup like `shotDispersionFactors/afterShot`, vehicle first.
+fn mpath(v: Node, s: Option<Node>, parent: &str, tag: &str) -> Option<f64> {
+    child(v, parent)
+        .and_then(|p| num(p, tag))
+        .or_else(|| s.and_then(|s| child(s, parent)).and_then(|p| num(p, tag)))
 }
 
 fn shared_map<'a, 'i>(doc: Option<&'a Document<'i>>) -> HashMap<&'a str, Node<'a, 'i>> {
@@ -289,16 +531,28 @@ impl Strings {
             let Some(Ok(key)) = de.next() else { continue };
             let rest = &line[de.byte_offset()..];
             let rest = rest.trim_start().trim_start_matches(':').trim();
-            let value = serde_json::from_str::<String>(rest).unwrap_or_else(|_| rest.trim_matches('"').to_string());
+            let value =
+                serde_json::from_str::<String>(rest).unwrap_or_else(|_| rest.trim_matches('"').to_string());
             m.insert(key, value);
         }
         Strings(m)
     }
 
+    pub fn empty() -> Self {
+        Strings(HashMap::new())
+    }
+
     pub fn get(&self, key: &str, fallback: &str) -> String {
-        self.0.get(key).cloned().unwrap_or_else(|| {
-            key.rsplit(':').next().unwrap_or(fallback).replace('_', " ")
-        })
+        if let Some(v) = self.0.get(key) {
+            return v.clone();
+        }
+        // some keys are stored without the leading '#'
+        if let Some(v) = self.0.get(key.trim_start_matches('#')) {
+            return v.clone();
+        }
+        let tail = key.rsplit(':').next().unwrap_or(fallback);
+        let tail = tail.split('/').next().unwrap_or(tail);
+        if tail.is_empty() { fallback.replace('_', " ") } else { tail.replace('_', " ") }
     }
 }
 
@@ -327,7 +581,7 @@ pub fn load(install: &Path) -> Result<Db, String> {
 
     let strings = dvpl::read_string(&data.join("Strings").join("en.yaml.dvpl"))
         .map(|s| Strings::parse(&s))
-        .unwrap_or_else(|_| Strings(HashMap::new()));
+        .unwrap_or_else(|_| Strings::empty());
 
     let mut nations: Vec<String> = std::fs::read_dir(vehicles_dir(install))
         .map_err(|e| e.to_string())?
@@ -360,9 +614,43 @@ pub fn load(install: &Path) -> Result<Db, String> {
         tanks.extend(t);
         warnings.extend(w);
     }
-    tanks.sort_by(|a, b| b.tier.cmp(&a.tier).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    tanks.sort_by(|a, b| {
+        b.tier.cmp(&a.tier).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    link_tech_tree(&mut tanks);
 
-    Ok(Db { version, tanks, nations, warnings })
+    let (catalog, cat_warn) = mods::load_catalog(&vehicles_dir(install).join("common"), &strings);
+    warnings.extend(cat_warn);
+
+    Ok(Db { version, tanks, nations, catalog, warnings })
+}
+
+/// Turns each tank's "unlocks vehicle X" entries into parent/child links.
+fn link_tech_tree(tanks: &mut [Tank]) {
+    let index: HashMap<(String, String), usize> =
+        tanks.iter().enumerate().map(|(i, t)| ((t.nation.clone(), t.key.clone()), i)).collect();
+    let mut links = vec![];
+    for (i, t) in tanks.iter().enumerate() {
+        for (target, xp) in &t.unlock_targets {
+            if let Some(&c) = index.get(&(t.nation.clone(), target.clone())) {
+                links.push((i, c, *xp));
+            }
+        }
+    }
+    for (p, c, xp) in links {
+        if !tanks[p].children.contains(&c) {
+            tanks[p].children.push(c);
+        }
+        // keep the lowest-tier parent as the main line
+        let replace = match tanks[c].parent {
+            None => true,
+            Some(old) => tanks[p].tier < tanks[old].tier,
+        };
+        if replace {
+            tanks[c].parent = Some(p);
+            tanks[c].research_xp = Some(xp);
+        }
+    }
 }
 
 fn load_nation(nation: &str, dir: &Path, strings: &Strings) -> (Vec<Tank>, Vec<String>) {
@@ -370,10 +658,11 @@ fn load_nation(nation: &str, dir: &Path, strings: &Strings) -> (Vec<Tank>, Vec<S
     let comp = |name: &str| -> Option<String> {
         dvpl::read_string(&dir.join("components").join(format!("{name}.xml.dvpl"))).ok()
     };
-    let srcs: Vec<(&str, Option<String>)> = ["guns", "shells", "engines", "chassis", "turrets", "fuelTanks", "radios"]
-        .into_iter()
-        .map(|n| (n, comp(n)))
-        .collect();
+    let srcs: Vec<(&str, Option<String>)> =
+        ["guns", "shells", "engines", "chassis", "turrets", "fuelTanks", "radios"]
+            .into_iter()
+            .map(|n| (n, comp(n)))
+            .collect();
     let docs: HashMap<&str, Document> = srcs
         .iter()
         .filter_map(|(n, s)| {
@@ -388,20 +677,13 @@ fn load_nation(nation: &str, dir: &Path, strings: &Strings) -> (Vec<Tank>, Vec<S
         })
         .collect();
 
-    let guns = shared_map(docs.get("guns"));
-    let engines = shared_map(docs.get("engines"));
-    let chassis = shared_map(docs.get("chassis"));
-    let turrets = shared_map(docs.get("turrets"));
-    let fuel = shared_map(docs.get("fuelTanks"));
-    let radios = shared_map(docs.get("radios"));
-
     let mut shells: HashMap<&str, Shell> = HashMap::new();
     if let Some(doc) = docs.get("shells") {
         for s in elems(doc.root_element()) {
             if child(s, "kind").is_none() {
                 continue;
             }
-            shells.insert(s.tag_name().name(), parse_shell(s, None, strings));
+            shells.insert(s.tag_name().name(), parse_shell(s, strings));
         }
     }
 
@@ -414,7 +696,16 @@ fn load_nation(nation: &str, dir: &Path, strings: &Strings) -> (Vec<Tank>, Vec<S
         Err(e) => return (vec![], vec![format!("{nation}/list.xml: {e}")]),
     };
 
-    let ctx = Ctx { strings, guns, engines, chassis, turrets, fuel, radios, shells };
+    let ctx = Ctx {
+        strings,
+        guns: shared_map(docs.get("guns")),
+        engines: shared_map(docs.get("engines")),
+        chassis: shared_map(docs.get("chassis")),
+        turrets: shared_map(docs.get("turrets")),
+        fuel: shared_map(docs.get("fuelTanks")),
+        radios: shared_map(docs.get("radios")),
+        shells,
+    };
 
     let mut tanks = vec![];
     for entry in elems(list.root_element()) {
@@ -460,61 +751,65 @@ fn name_of(v: Node, s: Option<Node>, strings: &Strings, fallback: &str) -> Strin
     }
 }
 
-fn parse_shell(s: Node, over: Option<Node>, strings: &Strings) -> Shell {
-    let o = |tag: &str| over.and_then(|o| num(o, tag)).or_else(|| num(s, tag));
-    let pen = over
-        .and_then(|o| child_text(o, "piercingPower"))
-        .or_else(|| child_text(s, "piercingPower"))
-        .unwrap_or("0");
-    let pens: Vec<f64> = pen.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+fn parse_shell(s: Node, strings: &Strings) -> Shell {
+    let pens = nums(child_text(s, "piercingPower").unwrap_or("0"));
     let damage = child(s, "damage");
     Shell {
         name: name_of(s, None, strings, s.tag_name().name()),
         kind: child_text(s, "kind").unwrap_or("?").to_string(),
-        caliber: o("caliber").unwrap_or(0.0),
+        caliber: num(s, "caliber").unwrap_or(0.0),
         damage: damage.and_then(|d| num(d, "armor")).unwrap_or(0.0),
         module_damage: damage.and_then(|d| num(d, "devices")).unwrap_or(0.0),
         pen_near: pens.first().copied().unwrap_or(0.0),
         pen_far: pens.last().copied().unwrap_or(0.0),
-        speed: o("speed").unwrap_or(0.0),
+        speed: num(s, "speed").unwrap_or(0.0),
+        normalization: num(s, "normalizationAngle").unwrap_or(0.0),
+        ricochet: num(s, "ricochetAngle").unwrap_or(90.0),
+        max_distance: num(s, "maxDistance").unwrap_or(0.0),
     }
 }
 
 fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
     let key = v.tag_name().name();
     let s = ctx.guns.get(key).copied();
-    let pitch: Vec<f64> = mtext(v, s, "pitchLimits")
-        .unwrap_or("0 0")
-        .split_whitespace()
-        .filter_map(|p| p.parse().ok())
-        .collect();
+    let pitch = nums(mtext(v, s, "pitchLimits").unwrap_or("0 0"));
+    let rear = mchild(v, s, "extraPitchLimits")
+        .and_then(|e| child_text(e, "back"))
+        .map(nums)
+        .filter(|b| b.len() >= 2)
+        .map(|b| RearPitch {
+            elevation: -b[0],
+            depression: b[1],
+            arc: b.get(2).copied().unwrap_or(0.0),
+        });
     let clip = mchild(v, s, "clip").map(|c| Clip {
         count: num(c, "count").unwrap_or(1.0) as u32,
         rate: num(c, "rate").unwrap_or(60.0),
     });
-    let reload_raw = mtext(v, s, "reloadTime").unwrap_or("0").to_string();
+    let mut reloads = nums(mtext(v, s, "reloadTime").unwrap_or("0"));
+    if reloads.is_empty() {
+        reloads.push(0.0);
+    }
     let shells = mchild(v, s, "shots")
         .map(|shots| {
             elems(shots)
                 .filter_map(|shot| {
-                    let base = ctx.shells.get(shot.tag_name().name())?;
-                    if elems(shot).next().is_none() {
-                        Some(base.clone())
-                    } else {
-                        // per-gun overrides: re-read with the base values as fallback
-                        let mut sh = base.clone();
-                        if let Some(p) = child_text(shot, "piercingPower") {
-                            let pens: Vec<f64> = p.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-                            if let (Some(a), Some(b)) = (pens.first(), pens.last()) {
-                                sh.pen_near = *a;
-                                sh.pen_far = *b;
-                            }
+                    let mut sh = ctx.shells.get(shot.tag_name().name())?.clone();
+                    // per-gun overrides
+                    if let Some(p) = child_text(shot, "piercingPower") {
+                        let p = nums(p);
+                        if let (Some(a), Some(b)) = (p.first(), p.last()) {
+                            sh.pen_near = *a;
+                            sh.pen_far = *b;
                         }
-                        if let Some(sp) = num(shot, "speed") {
-                            sh.speed = sp;
-                        }
-                        Some(sh)
                     }
+                    if let Some(sp) = num(shot, "speed") {
+                        sh.speed = sp;
+                    }
+                    if let Some(d) = num(shot, "maxDistance") {
+                        sh.max_distance = d;
+                    }
+                    Some(sh)
                 })
                 .collect()
         })
@@ -523,16 +818,21 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
     Gun {
         name: name_of(v, s, ctx.strings, key),
         tier: mnum(v, s, "level").unwrap_or(0.0) as u32,
-        reload: reload_raw.split_whitespace().next().and_then(|r| r.parse().ok()).unwrap_or(0.0),
-        reload_raw,
+        reloads,
         aim_time: mnum(v, s, "aimingTime").unwrap_or(0.0),
         dispersion: mnum(v, s, "shotDispersionRadius").unwrap_or(0.0),
+        disp_turret: mpath(v, s, "shotDispersionFactors", "turretRotation").unwrap_or(0.0),
+        disp_after_shot: mpath(v, s, "shotDispersionFactors", "afterShot").unwrap_or(0.0),
+        disp_damaged: mpath(v, s, "shotDispersionFactors", "whileGunDamaged").unwrap_or(0.0),
         // pitchLimits is "<up> <down>" with up written as negative, e.g. "-20 10"
         elevation: -pitch.first().copied().unwrap_or(0.0),
         depression: pitch.get(1).copied().unwrap_or(0.0),
+        rear,
         max_ammo: mnum(v, s, "maxAmmo").unwrap_or(0.0) as u32,
         weight: mnum(v, s, "weight").unwrap_or(0.0),
+        invis_at_shot: mnum(v, s, "invisibilityFactorAtShot").unwrap_or(1.0),
         clip,
+        tags: mtext(v, s, "tags").unwrap_or("").split_whitespace().map(String::from).collect(),
         shells,
     }
 }
@@ -552,7 +852,9 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         Class::Unknown
     };
     let modes = child_text(entry, "configurationModes").unwrap_or("production");
-    let premium = child(entry, "price").map(|p| child(p, "gold").is_some()).unwrap_or(false);
+    let price_node = child(entry, "price");
+    let price_gold = price_node.map(|p| child(p, "gold").is_some()).unwrap_or(false);
+    let price = price_node.map(text).and_then(|t| t.parse().ok()).unwrap_or(0.0);
 
     let hull = child(root, "hull")?;
     let speed = child(root, "speedLimits");
@@ -569,6 +871,7 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 traverse: mnum(t, s, "rotationSpeed").unwrap_or(0.0),
                 view_range: mnum(t, s, "circularVisionRadius").unwrap_or(0.0),
                 weight: mnum(t, s, "weight").unwrap_or(0.0),
+                invis_factor: mnum(t, s, "invisibilityFactor").unwrap_or(1.0),
                 guns: mchild(t, s, "guns").map(|g| elems(g).map(|g| parse_gun(g, ctx)).collect()).unwrap_or_default(),
             }
         })
@@ -593,11 +896,19 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         .map(|c| {
             let ck = c.tag_name().name();
             let s = ctx.chassis.get(ck).copied();
+            let tr = nums(mtext(c, s, "terrainResistance").unwrap_or("1 1 1"));
             Chassis {
                 name: name_of(c, s, ctx.strings, ck),
                 tier: mnum(c, s, "level").unwrap_or(0.0) as u32,
                 traverse: mnum(c, s, "rotationSpeed").unwrap_or(0.0),
                 weight: mnum(c, s, "weight").unwrap_or(0.0),
+                terrain: [
+                    tr.first().copied().unwrap_or(1.0),
+                    tr.get(1).copied().unwrap_or(1.0),
+                    tr.get(2).copied().unwrap_or(1.0),
+                ],
+                disp_move: mpath(c, s, "shotDispersionFactors", "vehicleMovement").unwrap_or(0.0),
+                disp_rotation: mpath(c, s, "shotDispersionFactors", "vehicleRotation").unwrap_or(0.0),
             }
         })
         .collect();
@@ -613,15 +924,56 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
             .unwrap_or(0.0)
     };
 
+    // every "unlocks > vehicle" anywhere in the tank file
+    let unlock_targets: Vec<(String, f64)> = root
+        .descendants()
+        .filter(|n| n.has_tag_name("unlocks"))
+        .flat_map(|u| elems(u).filter(|c| c.has_tag_name("vehicle")))
+        .map(|v| (text(v).to_string(), num(v, "cost").unwrap_or(0.0)))
+        .filter(|(k, _)| !k.is_empty())
+        .collect();
+
+    let crew: Vec<String> = child(root, "crew")
+        .map(|c| {
+            elems(c)
+                .map(|r| {
+                    let main = title_case(r.tag_name().name());
+                    let extra = text(r);
+                    if extra.is_empty() {
+                        main
+                    } else {
+                        let extras: Vec<String> = extra.split_whitespace().map(title_case).collect();
+                        format!("{main} ({})", extras.join(", "))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     Some(Tank {
         nation: nation.to_string(),
         key: key.to_string(),
+        id: num(entry, "id").unwrap_or(0.0) as u32,
         name: name_of(entry, None, ctx.strings, key),
         tier: num(entry, "level").unwrap_or(0.0) as u32,
         class,
-        premium,
+        premium: price_gold,
         collector: has("collectible"),
-        hidden: has("testTank") || has("deprecated") || key.contains("tutorial_bot") || !modes.contains("production"),
+        hidden: has("testTank")
+            || has("deprecated")
+            || key.contains("tutorial_bot")
+            || !modes.contains("production"),
+        tags: tags.iter().map(|s| s.to_string()).collect(),
+        price,
+        price_gold,
+        research_xp: None,
+        parent: None,
+        children: vec![],
+        unlock_targets,
+        crew,
+        equipment_preset: child_text(root, "optDevicePreset").unwrap_or("defaultPreset").to_string(),
+        consumable_slots: num(root, "consumableSlots").unwrap_or(3.0) as u32,
+        provision_slots: num(root, "provisionSlots").unwrap_or(3.0) as u32,
         hull_hp: num(hull, "maxHealth").unwrap_or(0.0),
         hull_weight: num(hull, "weight").unwrap_or(0.0),
         other_weight: first_weight("fuelTanks", &ctx.fuel) + first_weight("radios", &ctx.radios),
@@ -633,6 +985,14 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         engines,
         chassis,
     })
+}
+
+fn title_case(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
 }
 
 pub fn roman(n: u32) -> &'static str {
@@ -651,15 +1011,28 @@ mod tests {
     fn dump_real_install() {
         let Ok(p) = std::env::var("BLITZ_PATH") else { return };
         let db = load(Path::new(&p)).expect("load");
-        println!("version {} tanks {} warnings {}", db.version, db.tanks.len(), db.warnings.len());
-        for t in &db.tanks {
-            let s = t.stats(t.top_loadout()).unwrap();
-            let sh = s.shell.unwrap();
+        println!(
+            "version {} tanks {} warnings {} equipment presets {} consumables {} provisions {}",
+            db.version,
+            db.tanks.len(),
+            db.warnings.len(),
+            db.catalog.presets.len(),
+            db.catalog.consumables.len(),
+            db.catalog.provisions.len()
+        );
+        for w in db.warnings.iter().filter(|w| !w.contains("os error")) {
+            println!("warn: {w}");
+        }
+        let none = Mods::default();
+        for (i, t) in db.tanks.iter().enumerate() {
+            let s = t.stats(t.top_loadout(), &none).unwrap();
+            let line: Vec<String> = db.research_line(i).iter().map(|j| db.tanks[*j].name.clone()).collect();
             println!(
-                "{:>4} {:<28} {:<6} prem={} hid={} hp={} dmg={} pen={}/{} rl={} dpm={:.0} aim={} disp={} dep={} spd={} p/w={:.1} wt={:.1} view={} shells={}",
-                roman(t.tier), t.name, t.class.label(), t.premium, t.hidden, s.hp, sh.damage, sh.pen_near, sh.pen_far,
-                s.gun.reload_raw, s.dpm, s.gun.aim_time, s.gun.dispersion, s.gun.depression, t.speed_forward,
-                s.power_to_weight, s.weight_t, s.turret.view_range, s.gun.shells.iter().map(|x| x.kind_short()).collect::<Vec<_>>().join("/")
+                "{:>4} {:<24} {:<6} {} price={}{} xp={:?} hp={} dmg={} pen={:.0}/{:.0} rl={:.2} dpm={:.0} aim={} disp={} dep={}/{} rear={:?} p/w={:.1} terr={:?} camo={:.3}/{:.3} shot={:.3} crew={:?} line={}",
+                roman(t.tier), t.name, t.class.label(), t.type_label(), t.price, if t.price_gold {"g"} else {""},
+                t.research_xp, s.hp, s.damage, s.pen_near, s.pen_far, s.reload, s.dpm, s.aim_time, s.dispersion,
+                s.depression, s.elevation, s.rear.map(|r| (r.depression, r.elevation)), s.power_to_weight, s.terrain,
+                s.camo_still, s.camo_moving, s.camo_shot_still, t.crew, line.join(" > ")
             );
         }
     }

@@ -10,10 +10,28 @@ Built with Claude.
 
 - Finds your Blitz install (Steam libraries, or paste the folder path)
 - Decodes the game's `.dvpl` files (LZ4 + CRC32 footer)
-- Lists every tank with tier, class, nation and premium filters
-- Shows full stats for any module setup: damage, pen, DPM, reload, aim time,
-  dispersion, gun depression, HP, speed, power-to-weight, traverse, view range, camo
-- Compares up to 6 tanks side by side, best value highlighted
+- Lists every tank with tier, class, nation and tech tree / premium filters
+
+### Tankopedia
+
+- Overview: nation, class, tier, type, purchase and sale price, research XP, tank ID
+- Tech tree line from tier I with total XP and credits, plus what the tank leads to
+- Stock / top / any module setup, any shell
+- Equipment (per-tank preset from the game files), provisions and consumables,
+  with their effects applied to the numbers
+- Firepower: DPM, damage, module damage, pen (and at 500 m), reload, clip and
+  autoreloader info, caliber, normalization, ricochet, velocity, range, ammo,
+  aim time, dispersion and all dispersion penalties, gun and rear depression/elevation
+- Maneuverability: speed, engine power, weight, power to weight per terrain,
+  terrain resistance, turret and hull traverse per terrain
+- Survivability: health (hull + turret), fire chance, view range, camo still,
+  moving and while shooting, crew
+- Each stat ranked against tier + class, the whole tier, or all tanks
+- Armor angle calculator for the chosen shell (normalization, ricochet)
+
+### Compare
+
+- Up to 6 tanks side by side, best value highlighted
 
 ## Download
 
@@ -28,6 +46,8 @@ cargo build --release
 
 ## Notes
 
-- Numbers are the raw base values from the game files (no crew skills, equipment or consumables).
+- Numbers start from the base values in the game files. Equipment, provisions and active
+  consumables are applied when you pick them. Crew skills and crew level boosts
+  (ventilation, rations) are not modeled yet.
 - DPM for autoreloaders uses the average of their per-shell reloads.
 - Game data belongs to Wargaming. Nothing from the game is in this repo; the app reads your own install.

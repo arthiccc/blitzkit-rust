@@ -1,0 +1,470 @@
+//! Equipment, provisions and consumables, read from the game's common files,
+//! and how they change a tank's stats.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use roxmltree::{Document, Node};
+
+use crate::data::{Strings, Tank, child, child_text, elems, nums, text};
+use crate::dvpl;
+
+/// Multipliers and additions applied on top of the base stats.
+#[derive(Clone, Debug)]
+pub struct Mods {
+    pub reload_f: f64,
+    /// berserk-style "loading speed +x%"
+    pub reload_speed_pct: f64,
+    pub clip_reload_f: f64,
+    pub aim_f: f64,
+    pub dispersion_f: f64,
+    /// moving / rotating / turret-traverse dispersion
+    pub disp_factor_f: f64,
+    pub pen: HashMap<String, f64>,
+    /// how much of the pen lost at range is kept (powder charge lowers it)
+    pub pen_drop_f: f64,
+    pub shell_speed_f: f64,
+    pub hp_f: f64,
+    pub view: HashMap<String, f64>,
+    pub camo_still: HashMap<String, f64>,
+    pub camo_moving: HashMap<String, f64>,
+    pub hull_traverse_f: f64,
+    pub turret_traverse_f: f64,
+    pub power_f: f64,
+    pub pitch_up: f64,
+    pub pitch_down: f64,
+    /// divides terrain resistance (hard, medium, soft)
+    pub terrain_f: [f64; 3],
+    pub speed_fwd_add: f64,
+    pub speed_bwd_add: f64,
+}
+
+impl Default for Mods {
+    fn default() -> Self {
+        Mods {
+            reload_f: 1.0,
+            reload_speed_pct: 0.0,
+            clip_reload_f: 1.0,
+            aim_f: 1.0,
+            dispersion_f: 1.0,
+            disp_factor_f: 1.0,
+            pen: HashMap::new(),
+            pen_drop_f: 1.0,
+            shell_speed_f: 1.0,
+            hp_f: 1.0,
+            view: HashMap::new(),
+            camo_still: HashMap::new(),
+            camo_moving: HashMap::new(),
+            hull_traverse_f: 1.0,
+            turret_traverse_f: 1.0,
+            power_f: 1.0,
+            pitch_up: 0.0,
+            pitch_down: 0.0,
+            terrain_f: [1.0; 3],
+            speed_fwd_add: 0.0,
+            speed_bwd_add: 0.0,
+        }
+    }
+}
+
+impl Mods {
+    pub fn pen_pct(&self, kind: &str) -> f64 {
+        self.pen.get(kind).copied().unwrap_or(0.0)
+    }
+    pub fn view_pct(&self, class: &str) -> f64 {
+        self.view.get(class).copied().unwrap_or(0.0)
+    }
+    pub fn camo_still_add(&self, class: &str) -> f64 {
+        self.camo_still.get(class).copied().unwrap_or(0.0)
+    }
+    pub fn camo_moving_add(&self, class: &str) -> f64 {
+        self.camo_moving.get(class).copied().unwrap_or(0.0)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Rule {
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+    pub names: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    pub include: Vec<Rule>,
+    pub include_nations: Vec<String>,
+    pub exclude: Vec<Rule>,
+    pub exclude_nations: Vec<String>,
+}
+
+impl Rule {
+    fn matches(&self, t: &Tank, ext_tags: &[String]) -> bool {
+        if self.min.is_some_and(|m| t.tier < m) || self.max.is_some_and(|m| t.tier > m) {
+            return false;
+        }
+        if !self.names.is_empty() {
+            let full = format!("{}:{}", t.nation, t.key);
+            if !self.names.iter().any(|n| *n == full) {
+                return false;
+            }
+        }
+        if !self.tags.is_empty() && !self.tags.iter().any(|tag| ext_tags.contains(tag)) {
+            return false;
+        }
+        true
+    }
+}
+
+impl Filter {
+    pub fn allows(&self, t: &Tank, ext_tags: &[String]) -> bool {
+        let inc_vehicle = self.include.is_empty() || self.include.iter().any(|r| r.matches(t, ext_tags));
+        let inc_nation = self.include_nations.is_empty() || self.include_nations.contains(&t.nation);
+        let excluded = self.exclude.iter().any(|r| r.matches(t, ext_tags)) || self.exclude_nations.contains(&t.nation);
+        inc_vehicle && inc_nation && !excluded
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    /// script name from the game file, e.g. "StaticFactorDevice"
+    pub script: String,
+    /// attribute for Static*Device scripts
+    pub attribute: String,
+    /// every numeric leaf under <script>, by tag name
+    pub vals: HashMap<String, f64>,
+    pub filter: Option<Filter>,
+    pub cooldown: Option<f64>,
+    pub duration: Option<f64>,
+}
+
+impl Item {
+    fn v(&self, k: &str) -> f64 {
+        self.vals.get(k).copied().unwrap_or(0.0)
+    }
+
+    /// Does this item change any number we show?
+    pub fn has_stat_effect(&self) -> bool {
+        let mut m = Mods::default();
+        self.apply(&mut m);
+        format!("{m:?}") != format!("{:?}", Mods::default())
+    }
+
+    /// Items with no vehicle filter at all are event-only in current data, so they are hidden.
+    pub fn available_for(&self, t: &Tank, ext_tags: &[String]) -> bool {
+        self.filter.as_ref().is_some_and(|f| f.allows(t, ext_tags))
+    }
+
+    pub fn apply(&self, m: &mut Mods) {
+        let class_map = |prefix_keys: &[&str]| -> HashMap<String, f64> {
+            prefix_keys
+                .iter()
+                .filter_map(|k| self.vals.get(*k).map(|v| (k.to_string(), *v)))
+                .collect()
+        };
+        const CLASSES: [&str; 5] = ["lightTank", "mediumTank", "heavyTank", "AT-SPG", "SPG"];
+        match self.script.as_str() {
+            "StaticFactorDevice" => {
+                let f = 1.0 + self.v("percent") / 100.0;
+                match self.attribute.as_str() {
+                    "gunReloadTimeFactor" => m.reload_f *= f,
+                    "gunAimingTimeFactor" => m.aim_f *= f,
+                    "additiveShotDispersionFactor" => m.disp_factor_f *= f,
+                    "shotDispersionAngleFactor" => m.dispersion_f *= f,
+                    _ => {}
+                }
+            }
+            "CalibratedShells" => {
+                for kind in ["ARMOR_PIERCING", "ARMOR_PIERCING_CR", "HOLLOW_CHARGE", "HIGH_EXPLOSIVE", "ARMOR_PIERCING_HE"] {
+                    *m.pen.entry(kind.into()).or_default() += self.v(kind);
+                }
+            }
+            "StaticMiscAttrsModifier" => {
+                m.shell_speed_f *= 1.0 + self.v("projectileSpeedFactor") / 100.0;
+                m.pen_drop_f *= 1.0 + self.v("piercingPenaltyFactor500m") / 100.0;
+            }
+            "HighQualityAssembly" => m.hp_f *= 1.0 + self.v("maxHpBonusPercent") / 100.0,
+            "SmallHPStock" => m.hp_f *= 1.0 + self.v("hpStockPercent") / 100.0,
+            "CoatedOptics" => {
+                for (k, v) in class_map(&CLASSES) {
+                    *m.view.entry(k).or_default() += v;
+                }
+            }
+            "CamouflageNet" => {
+                let still_f = self.vals.get("activateBonusFactor").copied().unwrap_or(1.0);
+                for (k, v) in class_map(&CLASSES) {
+                    *m.camo_moving.entry(k.clone()).or_default() += v;
+                    *m.camo_still.entry(k).or_default() += v * still_f;
+                }
+            }
+            "StaticPhysicsAttrsModifier" => m.hull_traverse_f *= 1.0 + self.v("rotationSpeedFactor") / 100.0,
+            "RecycledEngine" => {
+                // same value for every class in current data; take the max to be safe
+                let pct = CLASSES.iter().map(|c| self.v(c)).fold(0.0, f64::max);
+                m.power_f *= 1.0 + pct / 100.0;
+            }
+            "ImprovedPitchLimitsSystem" => {
+                m.pitch_up += self.v("upperPitchLimitIncrease");
+                m.pitch_down += self.v("lowerPitchLimitIncrease");
+            }
+            "Grousers" | "AttributesModifier" => {
+                m.terrain_f[0] *= 1.0 + self.v("firmGroundPassabilityIncrease") / 100.0;
+                m.terrain_f[1] *= 1.0 + self.v("mediumGroundPassabilityIncrease") / 100.0;
+                m.terrain_f[2] *= 1.0 + self.v("softGroundPassabilityIncrease") / 100.0;
+            }
+            "Fuel" => {
+                m.power_f *= 1.0 + self.v("enginePowerIncrease") / 100.0;
+                m.turret_traverse_f *= 1.0 + self.v("turretRotationSpeedIncrease") / 100.0;
+            }
+            "GearOil" => {
+                m.power_f *= 1.0 + self.v("enginePowerIncrease") / 100.0;
+                m.speed_fwd_add += self.v("fwdSpeedLimitBias");
+                m.speed_bwd_add += self.v("bkwdSpeedLimitBias");
+            }
+            "GunPowder" => m.shell_speed_f *= 1.0 + self.v("projectileSpeedFactor") / 100.0,
+            "Afterburning" => m.power_f *= 1.0 + self.v("enginePowerIncrease") / 100.0,
+            "ImprovedAfterburning" => {
+                // here the values are plain multipliers (1.35 = +35%)
+                m.power_f *= self.vals.get("enginePowerIncrease").copied().unwrap_or(1.0);
+                m.hull_traverse_f *= self.vals.get("rotationSpeedFactor").copied().unwrap_or(1.0);
+                m.speed_fwd_add += self.v("fwdSpeedLimitBias");
+                m.speed_bwd_add += self.v("bkwdSpeedLimitBias");
+            }
+            "Berserk" => m.reload_speed_pct += self.v("gunReloadSpeedIncrease"),
+            "FireControlSystem" => {
+                m.dispersion_f *= self.vals.get("shotDispersionAngleFactor").copied().unwrap_or(1.0);
+                m.aim_f *= self.vals.get("aimingTimeFactor").copied().unwrap_or(1.0);
+            }
+            "NewAutoloader" => m.clip_reload_f *= self.vals.get("clipReloadTimeFactor").copied().unwrap_or(1.0),
+            _ => {}
+        }
+    }
+}
+
+/// One equipment slot: two options to pick from.
+pub type SlotPair = [String; 2];
+/// A preset: 3 levels × (attack, defence, specialization).
+pub type Preset = Vec<[SlotPair; 3]>;
+
+pub const CATEGORIES: [&str; 3] = ["Attack", "Defence", "Specialization"];
+
+#[derive(Default)]
+pub struct Catalog {
+    pub devices: HashMap<String, Item>,
+    pub presets: HashMap<String, Preset>,
+    pub consumables: Vec<Item>,
+    pub provisions: Vec<Item>,
+}
+
+/// User choices for one tank.
+#[derive(Clone, Default, PartialEq)]
+pub struct Setup {
+    /// [level][category] = 0 none, 1 first option, 2 second option
+    pub equipment: [[u8; 3]; 3],
+    pub provisions: Vec<String>,
+    pub consumables: Vec<String>,
+}
+
+impl Catalog {
+    pub fn preset_for(&self, t: &Tank) -> Option<&Preset> {
+        self.presets.get(&t.equipment_preset).or_else(|| self.presets.get("defaultPreset"))
+    }
+
+    pub fn consumables_for(&self, t: &Tank, ext: &[String]) -> Vec<&Item> {
+        self.consumables.iter().filter(|c| c.available_for(t, ext)).collect()
+    }
+
+    pub fn provisions_for(&self, t: &Tank, ext: &[String]) -> Vec<&Item> {
+        self.provisions.iter().filter(|c| c.available_for(t, ext)).collect()
+    }
+
+    pub fn build(&self, t: &Tank, setup: &Setup) -> Mods {
+        let mut m = Mods::default();
+        if let Some(preset) = self.preset_for(t) {
+            for (lvl, row) in preset.iter().enumerate() {
+                for (cat, pair) in row.iter().enumerate() {
+                    let pick = setup.equipment.get(lvl).map(|r| r[cat]).unwrap_or(0);
+                    if pick == 0 {
+                        continue;
+                    }
+                    if let Some(d) = self.devices.get(&pair[(pick - 1) as usize]) {
+                        d.apply(&mut m);
+                    }
+                }
+            }
+        }
+        for key in &setup.provisions {
+            if let Some(p) = self.provisions.iter().find(|p| &p.key == key) {
+                p.apply(&mut m);
+            }
+        }
+        for key in &setup.consumables {
+            if let Some(c) = self.consumables.iter().find(|c| &c.key == key) {
+                c.apply(&mut m);
+            }
+        }
+        m
+    }
+}
+
+// ---------------------------------------------------------------- loading
+
+pub fn load_catalog(common: &Path, strings: &Strings) -> (Catalog, Vec<String>) {
+    let mut cat = Catalog::default();
+    let mut warn = vec![];
+    let mut read = |rel: &str| -> Option<String> {
+        match dvpl::read_string(&common.join(format!("{rel}.dvpl"))) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                warn.push(e);
+                None
+            }
+        }
+    };
+
+    if let Some(src) = read("optional_devices.xml") {
+        if let Ok(doc) = Document::parse(&src) {
+            for d in elems(doc.root_element()).filter(|d| child(*d, "script").is_some()) {
+                let it = parse_item(d, strings);
+                cat.devices.insert(it.key.clone(), it);
+            }
+        }
+    }
+    if let Some(src) = read("optional_device_slots.xml") {
+        if let Ok(doc) = Document::parse(&src) {
+            if let Some(presets) = child(doc.root_element(), "presets") {
+                for p in elems(presets) {
+                    let mut levels: Preset = vec![];
+                    for lvl in elems(p) {
+                        let pick = |cat: &str| -> SlotPair {
+                            let c = child(lvl, cat);
+                            let get = |i: &str| c.and_then(|c| child_text(c, i)).unwrap_or("").to_string();
+                            [get("device0"), get("device1")]
+                        };
+                        levels.push([pick("attack"), pick("defence"), pick("specialization")]);
+                    }
+                    cat.presets.insert(p.tag_name().name().to_string(), levels);
+                }
+            }
+        }
+    }
+    // only the regular-battle lists; event modes have their own files
+    if let Some(src) = read("consumables/common.xml") {
+        if let Ok(doc) = Document::parse(&src) {
+            cat.consumables = elems(doc.root_element())
+                .filter(|d| child(*d, "script").is_some())
+                .map(|d| parse_item(d, strings))
+                .collect();
+        }
+    }
+    if let Some(src) = read("provisions/common.xml") {
+        if let Ok(doc) = Document::parse(&src) {
+            cat.provisions = elems(doc.root_element())
+                .filter(|d| child(*d, "script").is_some())
+                .map(|d| parse_item(d, strings))
+                .collect();
+        }
+    }
+    (cat, warn)
+}
+
+fn parse_item(d: Node, strings: &Strings) -> Item {
+    let key = d.tag_name().name().to_string();
+    let script = child(d, "script").unwrap();
+    let mut vals = HashMap::new();
+    for n in script.descendants().filter(|n| n.is_element() && *n != script) {
+        if let Some(v) = n.text().and_then(|t| nums(t).first().copied()) {
+            if elems(n).next().is_none() || n.has_tag_name("attribute") {
+                vals.insert(n.tag_name().name().to_string(), v);
+            }
+        }
+    }
+    let attribute = child_text(script, "attribute").unwrap_or("").trim_start_matches("miscAttrs/").to_string();
+
+    // values for %(name) placeholders in the description
+    let mut params: HashMap<String, String> = vals.iter().map(|(k, v)| (k.clone(), fmt_num(*v))).collect();
+    if let Some(dp) = child(d, "display_params") {
+        for n in dp.descendants().filter(|n| n.is_element() && elems(*n).next().is_none()) {
+            let t = text(n);
+            if !t.is_empty() {
+                params.insert(n.tag_name().name().to_string(), t.to_string());
+            }
+        }
+    }
+
+    let name = child_text(d, "userString").map(|k| strings.get(k, &key)).unwrap_or_else(|| key.clone());
+    let description = child_text(d, "description")
+        .map(|k| fill(&strings.get(k, ""), &params))
+        .unwrap_or_default();
+
+    Item {
+        name,
+        description,
+        script: script.text().map(str::trim).unwrap_or("").to_string(),
+        attribute,
+        filter: child(d, "vehicleFilter").map(parse_filter),
+        cooldown: vals.get("cooldown").copied(),
+        duration: vals.get("duration").copied(),
+        vals,
+        key,
+    }
+}
+
+fn parse_filter(f: Node) -> Filter {
+    let rules = |sec: Option<Node>| -> (Vec<Rule>, Vec<String>) {
+        let Some(sec) = sec else { return (vec![], vec![]) };
+        let rules = elems(sec)
+            .filter(|n| n.has_tag_name("vehicle"))
+            .map(|v| Rule {
+                min: child_text(v, "minLevel").and_then(|s| s.parse().ok()),
+                max: child_text(v, "maxLevel").and_then(|s| s.parse().ok()),
+                names: child_text(v, "name").unwrap_or("").split_whitespace().map(String::from).collect(),
+                tags: child_text(v, "extendedTags")
+                    .or_else(|| child_text(v, "tags"))
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect(),
+            })
+            .collect();
+        let nations = elems(sec)
+            .filter(|n| n.has_tag_name("nations"))
+            .flat_map(|n| text(n).split_whitespace().map(String::from).collect::<Vec<_>>())
+            .collect();
+        (rules, nations)
+    };
+    let (include, include_nations) = rules(child(f, "include"));
+    let (exclude, exclude_nations) = rules(child(f, "exclude"));
+    Filter { include, include_nations, exclude, exclude_nations }
+}
+
+/// Replaces `%(name)` placeholders, drops highlight markers, turns `%%` into `%`.
+fn fill(s: &str, params: &HashMap<String, String>) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("%(") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find(')') {
+            Some(j) => {
+                let name = &after[..j];
+                if let Some(v) = params.get(name) {
+                    out.push_str(v);
+                }
+                rest = &after[j + 1..];
+            }
+            None => {
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("%%", "%").replace('\u{FEFF}', "")
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}") }
+}
