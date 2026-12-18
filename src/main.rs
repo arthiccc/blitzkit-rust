@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod armor;
 mod data;
+mod dava;
 mod dvpl;
+mod raster;
 mod mods;
 mod rows;
 mod steam;
@@ -32,6 +35,7 @@ const GOLD: Color32 = Color32::from_rgb(240, 190, 90);
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Tankopedia,
+    Armor,
     Compare,
 }
 
@@ -78,6 +82,29 @@ struct App {
     compare: Vec<usize>,
     tab: Tab,
     show_warnings: bool,
+    /// debug-only scripted walkthrough used to record the demo video
+    tour: Option<Tour>,
+    armor: ArmorView,
+}
+
+struct ArmorView {
+    /// collision meshes per tank index, loaded on first view
+    raw: HashMap<usize, Result<armor::RawModel, String>>,
+    cam: Option<raster::Camera>,
+    cam_for: Option<usize>,
+    mode: raster::ColorMode,
+    show_spaced: bool,
+    frame: Option<raster::Frame>,
+    texture: Option<egui::TextureHandle>,
+    /// what the current frame was drawn for
+    drawn: String,
+    plates: Vec<armor::Plate>,
+}
+
+struct Tour {
+    start: Option<f64>,
+    done: usize,
+    scroll: Option<f32>,
 }
 
 impl App {
@@ -110,7 +137,23 @@ impl App {
             compare: vec![],
             tab: Tab::Tankopedia,
             show_warnings: false,
+            tour: None,
+            armor: ArmorView {
+                raw: HashMap::new(),
+                cam: None,
+                cam_for: None,
+                mode: raster::ColorMode::Penetration,
+                show_spaced: true,
+                frame: None,
+                texture: None,
+                drawn: String::new(),
+                plates: vec![],
+            },
         };
+        #[cfg(debug_assertions)]
+        if std::env::var("BLITZKIT_TOUR").is_ok() {
+            app.tour = Some(Tour { start: None, done: 0, scroll: None });
+        }
         if !app.path.is_empty() {
             app.start_load(&cc.egui_ctx);
         }
@@ -152,6 +195,9 @@ impl App {
                         if mode == "compare" {
                             self.tab = Tab::Compare;
                         }
+                        if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("armor") {
+                            self.tab = Tab::Armor;
+                        }
                         if std::env::var("BLITZKIT_DEMO_EQUIP").is_ok() {
                             self.setup.equipment = [[1, 1, 1], [1, 0, 2], [1, 0, 0]];
                         }
@@ -191,7 +237,9 @@ impl App {
             self.selected = Some(i);
             self.loadout = db.tanks[i].top_loadout();
             self.setup = Setup::default();
-            self.tab = Tab::Tankopedia;
+            if self.tab == Tab::Compare {
+                self.tab = Tab::Tankopedia;
+            }
         }
     }
 
@@ -233,6 +281,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
+        self.run_tour(ui.ctx());
         self.top_bar(ui);
         if self.db.is_some() {
             self.side_list(ui);
@@ -252,14 +301,106 @@ impl eframe::App for App {
             }
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Tankopedia, "Tankopedia");
+                ui.selectable_value(&mut self.tab, Tab::Armor, "Armor");
                 ui.selectable_value(&mut self.tab, Tab::Compare, format!("Compare ({})", self.compare.len()));
             });
             ui.separator();
             match self.tab {
                 Tab::Tankopedia => self.tankopedia(ui),
+                Tab::Armor => self.armor_view(ui),
                 Tab::Compare => self.compare_view(ui),
             }
         });
+    }
+}
+
+// ------------------------------------------------------------------ demo tour
+
+impl App {
+    /// Plays a fixed sequence of clicks on a timer so the demo can be filmed.
+    fn run_tour(&mut self, ctx: &egui::Context) {
+        if self.tour.is_none() || self.db.is_none() {
+            return;
+        }
+        ctx.request_repaint();
+        let now = ctx.input(|i| i.time);
+        let mut tour = self.tour.take().unwrap();
+        if tour.start.is_none() {
+            // no tooltips: the idle mouse pointer would pop them up in the recording
+            ctx.all_styles_mut(|s| s.interaction.tooltip_delay = f32::MAX);
+        }
+        let start = *tour.start.get_or_insert(now);
+        let t = now - start;
+
+        // smooth scroll keyframes (seconds, offset px)
+        let keys: [(f64, f32); 10] = [
+            (0.0, 0.0), (10.0, 0.0), (12.0, 330.0), (16.0, 330.0), (18.5, 900.0),
+            (24.0, 900.0), (25.0, 0.0), (40.0, 0.0), (40.1, 0.0), (60.0, 0.0),
+        ];
+        let mut y = 0.0;
+        for w in keys.windows(2) {
+            let ((t0, y0), (t1, y1)) = (w[0], w[1]);
+            if t >= t0 && t <= t1 {
+                let k = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) as f32;
+                let k = k * k * (3.0 - 2.0 * k);
+                y = y0 + (y1 - y0) * k;
+            }
+        }
+        tour.scroll = if self.tab == Tab::Tankopedia { Some(y) } else { None };
+
+        // armor angle sweep
+        if (19.0..23.5).contains(&t) {
+            self.angle = (5.0 + (t - 19.0) / 4.5 * 70.0) as f32;
+        }
+
+        let find = |db: &Db, key: &str| db.tanks.iter().position(|x| x.key == key);
+        let steps: &[f64] = &[0.3, 0.6, 0.9, 1.2, 2.2, 4.0, 5.0, 6.0, 7.0, 8.5, 13.0, 14.5, 26.0, 28.5, 30.5, 33.0, 35.0, 38.0];
+        while tour.done < steps.len() && t >= steps[tour.done] {
+            let step = tour.done;
+            tour.done += 1;
+            let db = self.db.as_ref().unwrap();
+            let sheridan = find(db, "A116_XM551");
+            let t49 = find(db, "A100_T49");
+            let cmp: Vec<usize> = ["A116_XM551", "A99_T92E1", "M103", "A100_T49"].iter().filter_map(|k| find(db, k)).collect();
+            match step {
+                0 => self.search = "s".into(),
+                1 => self.search = "sh".into(),
+                2 => self.search = "she".into(),
+                3 => self.search = "sher".into(),
+                4 => {
+                    if let Some(i) = sheridan {
+                        self.select(i);
+                    }
+                    self.search.clear();
+                }
+                5 => self.setup.equipment[0][0] = 1,
+                6 => self.setup.equipment[0][2] = 1,
+                7 => self.setup.equipment[1][2] = 2,
+                8 => self.setup.equipment[2][0] = 1,
+                9 => self.setup.consumables = vec!["afterburning".into()],
+                10 => self.scope = Scope::Tier,
+                11 => self.scope = Scope::All,
+                12 => {
+                    if let Some(i) = t49 {
+                        self.select(i);
+                    }
+                }
+                13 => {
+                    if let Some(t) = self.selected.map(|i| &self.db.as_ref().unwrap().tanks[i]) {
+                        self.loadout = t.stock_loadout();
+                    }
+                }
+                14 => {
+                    if let Some(t) = self.selected.map(|i| &self.db.as_ref().unwrap().tanks[i]) {
+                        self.loadout = t.top_loadout();
+                    }
+                }
+                15 => self.compare = cmp,
+                16 => self.tab = Tab::Compare,
+                _ => {}
+            }
+        }
+        self.tour = Some(tour);
     }
 }
 
@@ -391,7 +532,11 @@ impl App {
         self.ensure_peers();
         let mut go_to = None;
 
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+        if let Some(y) = self.tour.as_ref().and_then(|t| t.scroll) {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let db = self.db.as_ref().unwrap();
             let t = &db.tanks[i];
@@ -678,6 +823,187 @@ impl App {
         if let Some(i) = open {
             self.select(i);
         }
+    }
+}
+
+// ------------------------------------------------------------------ armor inspector
+
+impl App {
+    fn armor_view(&mut self, ui: &mut egui::Ui) {
+        let Some(i) = self.selected else {
+            ui.label("Pick a tank on the left.");
+            return;
+        };
+        let db = self.db.as_ref().unwrap();
+        let t = &db.tanks[i];
+        let install = PathBuf::from(self.path.trim());
+        let av = &mut self.armor;
+        let raw = av.raw.entry(i).or_insert_with(|| armor::load_raw(&install, t));
+        let raw = match raw {
+            Ok(r) => r,
+            Err(e) => {
+                ui.colored_label(Color32::LIGHT_RED, format!("Couldn't load this tank's armor model: {e}"));
+                return;
+            }
+        };
+
+        let m = db.catalog.build(t, &self.setup);
+        let Some(stats) = t.stats(self.loadout, &m) else { return };
+        let Some(shell) = stats.shell else {
+            ui.label("This gun has no shells.");
+            return;
+        };
+        let ss = armor::ShotShell::from(shell, stats.pen_near);
+
+        // ---- controls
+        let l = &mut self.loadout;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("{} {}", roman(t.tier), t.name));
+            module_combo(ui, "Turret", "a_turret", &mut l.turret, t.turrets.iter().map(|m| (m.tier, m.name.as_str())));
+            l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
+            module_combo(ui, "Gun", "a_gun", &mut l.gun, t.turrets[l.turret].guns.iter().map(|m| (m.tier, m.name.as_str())));
+            let gun = &t.turrets[l.turret].guns[l.gun];
+            l.shell = l.shell.min(gun.shells.len().saturating_sub(1));
+            ui.label("Shot with");
+            egui::ComboBox::from_id_salt("a_shell")
+                .selected_text(format!("{} {:.0} mm", gun.shells[l.shell].kind_short(), stats.pen_near))
+                .show_ui(ui, |ui| {
+                    for (k, s) in gun.shells.iter().enumerate() {
+                        ui.selectable_value(&mut l.shell, k, format!("{} {:.0} mm ({})", s.kind_short(), s.pen_near, s.name));
+                    }
+                });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut av.mode, raster::ColorMode::Penetration, "Penetration");
+            ui.selectable_value(&mut av.mode, raster::ColorMode::Thickness, "Thickness");
+            ui.checkbox(&mut av.show_spaced, "Show spaced armor");
+            ui.separator();
+            for (label, yaw, pitch) in [("Front", 0.0f32, 0.12f32), ("Side", 90.0, 0.12), ("Rear", 180.0, 0.12), ("Top", 0.0, 1.45), ("3/4", 35.0, 0.35)] {
+                if ui.small_button(label).clicked() {
+                    if let Some(c) = &mut av.cam {
+                        c.yaw = yaw.to_radians();
+                        c.pitch = pitch;
+                    }
+                }
+            }
+            ui.label(RichText::new("drag to rotate, scroll to zoom").small().weak());
+        });
+
+        // ---- geometry for this setup
+        let geo_key = format!("{i}:{}:{}:{}:{}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f);
+        if !av.drawn.starts_with(&format!("{geo_key}|")) {
+            av.plates = armor::assemble(raw, t, self.loadout, m.armor_f as f32);
+        }
+        if av.plates.is_empty() {
+            ui.label("No armor plates found for this module setup.");
+            return;
+        }
+        if av.cam_for != Some(i) || av.cam.is_none() {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for p in &av.plates {
+                for v in p.v {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(v[k]);
+                        hi[k] = hi[k].max(v[k]);
+                    }
+                }
+            }
+            let center = armor::scale(armor::add(lo, hi), 0.5);
+            let radius = armor::dot(armor::sub(hi, lo), armor::sub(hi, lo)).sqrt() / 2.0;
+            av.cam = Some(raster::Camera { yaw: 35f32.to_radians(), pitch: 0.3, dist: radius * 2.6, target: center, fov: 0.6 });
+            av.cam_for = Some(i);
+        }
+
+        // ---- viewport
+        let size = ui.available_size() - egui::vec2(0.0, 92.0);
+        let (rect, resp) = ui.allocate_exact_size(size.max(egui::vec2(200.0, 150.0)), egui::Sense::click_and_drag());
+        let cam = av.cam.as_mut().unwrap();
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            cam.yaw -= d.x * 0.01;
+            cam.pitch = (cam.pitch + d.y * 0.01).clamp(-1.4, 1.5);
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                cam.dist = (cam.dist * (1.0 - scroll * 0.002)).clamp(1.0, 60.0);
+            }
+        }
+        let ppp = ui.ctx().pixels_per_point();
+        let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
+        let key = format!(
+            "{geo_key}|{:.4}{:.4}{:.3}|{}x{}|{}{}|{}",
+            cam.yaw, cam.pitch, cam.dist, w, h,
+            av.mode == raster::ColorMode::Penetration, av.show_spaced, self.loadout.shell as f64 + stats.pen_near
+        );
+        if key != av.drawn || av.frame.is_none() {
+            let frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.show_spaced);
+            let opts = egui::TextureOptions::LINEAR;
+            match &mut av.texture {
+                Some(tex) => tex.set(frame.image.clone(), opts),
+                None => av.texture = Some(ui.ctx().load_texture("armor", frame.image.clone(), opts)),
+            }
+            av.frame = Some(frame);
+            av.drawn = key;
+        }
+        if let Some(tex) = &av.texture {
+            ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+
+        // ---- hover readout
+        let mut info = String::from("Hover a plate to see its armor.");
+        if let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) {
+            let x = ((pos.x - rect.min.x) * ppp) as usize;
+            let y = ((pos.y - rect.min.y) * ppp) as usize;
+            if let Some((p, sp, gap)) = frame.pick(x, y) {
+                let mut parts = vec![];
+                if let Some(j) = sp {
+                    let pl = &av.plates[j];
+                    let hit = &frame.hits[j];
+                    parts.push(format!(
+                        "Spaced: {} armor #{} • {:.0} mm at {:.0}° = {}",
+                        pl.part.label(), pl.armor_id, pl.thickness, hit.angle.to_degrees(),
+                        if hit.ricochet { "ricochet".to_string() } else { format!("{:.0} mm effective", hit.effective) }
+                    ));
+                }
+                if let Some(j) = p {
+                    let pl = &av.plates[j];
+                    let hit = &frame.hits[j];
+                    let spaced_hit = sp.map(|k| (&frame.hits[k], gap));
+                    let (chance, splash) = armor::shot(hit, pl.thickness, spaced_hit, &ss);
+                    let mut line = format!(
+                        "{} armor #{} • {:.0} mm at {:.0}°",
+                        pl.part.label(), pl.armor_id, pl.thickness, hit.angle.to_degrees()
+                    );
+                    if hit.ricochet && sp.is_none() {
+                        line += &format!(" • ricochet (angle past {:.0}°)", ss.ricochet.to_degrees());
+                    } else {
+                        line += &format!(" • {:.0} mm effective", hit.effective);
+                        if hit.two_cal {
+                            line += " (2-caliber rule)";
+                        }
+                        if hit.three_cal {
+                            line += " • overmatched, can't bounce";
+                        }
+                    }
+                    line += &format!(" • {:.0}% to pen", chance * 100.0);
+                    if ss.he && splash > 0.0 {
+                        line += " • HE splash does damage";
+                    }
+                    parts.push(line);
+                }
+                info = parts.join("\n");
+            }
+        }
+        ui.label(info);
+        ui.label(
+            RichText::new(match av.mode {
+                raster::ColorMode::Penetration => "green = pens • red = doesn't • magenta = ricochet • orange = HE splash • blue-grey = spaced armor in front",
+                raster::ColorMode::Thickness => "blue = thin • green • yellow • red = thickest plate on this tank",
+            })
+            .small()
+            .weak(),
+        );
     }
 }
 

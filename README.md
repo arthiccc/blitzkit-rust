@@ -6,6 +6,9 @@ It reads the data straight from your local game install, so it needs no servers 
 
 Built with Claude.
 
+Licensed under AGPL-3.0, the same license as BlitzKit. The `.sc2`/`.scg` model reader
+in `src/dava.rs` is a Rust port of BlitzKit's reader (`packages/core/src/streams`).
+
 ## What it does
 
 - Finds your Blitz install (Steam libraries, or paste the folder path)
@@ -28,6 +31,16 @@ Built with Claude.
   moving and while shooting, crew
 - Each stat ranked against tier + class, the whole tier, or all tanks
 - Armor angle calculator for the chosen shell (normalization, ricochet)
+
+### Armor inspector
+
+- The tank's real collision model from the game, rotatable and zoomable
+- Colored by whether your chosen shell gets through at that angle: green pens,
+  red doesn't, magenta ricochets, orange is HE splash, spaced armor shown on top
+- Or colored by raw thickness
+- Hover any plate for thickness, impact angle, effective armor, the 2- and
+  3-caliber rules and the chance to pen
+- Penetration math ported from BlitzKit's armor shaders
 
 ### Compare
 

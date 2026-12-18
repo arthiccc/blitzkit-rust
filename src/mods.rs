@@ -37,6 +37,8 @@ pub struct Mods {
     pub terrain_f: [f64; 3],
     pub speed_fwd_add: f64,
     pub speed_bwd_add: f64,
+    /// own armor thickness multiplier (Enhanced Armor)
+    pub armor_f: f64,
 }
 
 impl Default for Mods {
@@ -63,6 +65,7 @@ impl Default for Mods {
             terrain_f: [1.0; 3],
             speed_fwd_add: 0.0,
             speed_bwd_add: 0.0,
+            armor_f: 1.0,
         }
     }
 }
@@ -174,6 +177,7 @@ impl Item {
                     "gunAimingTimeFactor" => m.aim_f *= f,
                     "additiveShotDispersionFactor" => m.disp_factor_f *= f,
                     "shotDispersionAngleFactor" => m.dispersion_f *= f,
+                    "armorHomogenizationFactor" => m.armor_f *= f,
                     _ => {}
                 }
             }

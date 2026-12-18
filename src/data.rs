@@ -55,6 +55,43 @@ pub fn nation_label(n: &str) -> String {
     }
 }
 
+/// armor id -> (thickness mm, spaced armor?)
+pub type ArmorMap = HashMap<i32, (f64, bool)>;
+
+fn parse_armor(n: Option<Node>) -> ArmorMap {
+    let mut m = HashMap::new();
+    if let Some(n) = n {
+        for a in elems(n) {
+            let tag = a.tag_name().name();
+            let Some(id) = tag.strip_prefix("armor_").and_then(|x| x.parse::<i32>().ok()) else { continue };
+            let Some(v) = a.text().and_then(|t| nums(t).first().copied()) else { continue };
+            // a repeated tag overrides the earlier one, like the game does
+            m.insert(id, (v, child(a, "vehicleDamageFactor").is_some()));
+        }
+    }
+    m
+}
+
+fn vec3(s: Option<&str>) -> [f32; 3] {
+    let v = nums(s.unwrap_or(""));
+    [
+        v.first().copied().unwrap_or(0.0) as f32,
+        v.get(1).copied().unwrap_or(0.0) as f32,
+        v.get(2).copied().unwrap_or(0.0) as f32,
+    ]
+}
+
+/// "vehicles/.../Turret_02.model" -> 2
+fn model_number(models: Option<Node>) -> u32 {
+    models
+        .and_then(|m| child_text(m, "undamaged"))
+        .and_then(|p| p.rsplit('/').next())
+        .and_then(|f| f.split('.').next())
+        .and_then(|stem| stem.split('_').nth(1))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1)
+}
+
 #[derive(Clone, Debug)]
 pub struct Shell {
     pub name: String,
@@ -68,6 +105,7 @@ pub struct Shell {
     pub normalization: f64,
     pub ricochet: f64,
     pub max_distance: f64,
+    pub explosion_radius: f64,
 }
 
 impl Shell {
@@ -118,6 +156,9 @@ pub struct Gun {
     pub clip: Option<Clip>,
     pub tags: Vec<String>,
     pub shells: Vec<Shell>,
+    pub armor: ArmorMap,
+    /// number in the model name, e.g. Gun_01 -> 1
+    pub model_id: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,6 +200,10 @@ pub struct Turret {
     pub weight: f64,
     pub invis_factor: f64,
     pub guns: Vec<Gun>,
+    pub armor: ArmorMap,
+    pub model_id: u32,
+    /// gun pivot relative to the turret origin (Y up)
+    pub gun_position: [f32; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +225,9 @@ pub struct Chassis {
     pub terrain: [f64; 3],
     pub disp_move: f64,
     pub disp_rotation: f64,
+    /// hull position relative to the tank origin (Y up)
+    pub hull_position: [f32; 3],
+    pub track_armor: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -208,6 +256,9 @@ pub struct Tank {
     pub provision_slots: u32,
     pub hull_hp: f64,
     pub hull_weight: f64,
+    pub hull_armor: ArmorMap,
+    /// turret origin relative to the hull (Y up)
+    pub turret_position: [f32; 3],
     pub other_weight: f64,
     pub speed_forward: f64,
     pub speed_backward: f64,
@@ -766,6 +817,7 @@ fn parse_shell(s: Node, strings: &Strings) -> Shell {
         normalization: num(s, "normalizationAngle").unwrap_or(0.0),
         ricochet: num(s, "ricochetAngle").unwrap_or(90.0),
         max_distance: num(s, "maxDistance").unwrap_or(0.0),
+        explosion_radius: num(s, "explosionRadius").unwrap_or(0.0),
     }
 }
 
@@ -834,6 +886,8 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         clip,
         tags: mtext(v, s, "tags").unwrap_or("").split_whitespace().map(String::from).collect(),
         shells,
+        armor: parse_armor(mchild(v, s, "armor")),
+        model_id: model_number(mchild(v, s, "models")),
     }
 }
 
@@ -873,6 +927,9 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 weight: mnum(t, s, "weight").unwrap_or(0.0),
                 invis_factor: mnum(t, s, "invisibilityFactor").unwrap_or(1.0),
                 guns: mchild(t, s, "guns").map(|g| elems(g).map(|g| parse_gun(g, ctx)).collect()).unwrap_or_default(),
+                armor: parse_armor(mchild(t, s, "armor")),
+                model_id: model_number(mchild(t, s, "models")),
+                gun_position: vec3(mtext(t, s, "gunPosition")),
             }
         })
         .filter(|t| !t.guns.is_empty())
@@ -909,6 +966,8 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 ],
                 disp_move: mpath(c, s, "shotDispersionFactors", "vehicleMovement").unwrap_or(0.0),
                 disp_rotation: mpath(c, s, "shotDispersionFactors", "vehicleRotation").unwrap_or(0.0),
+                hull_position: vec3(mtext(c, s, "hullPosition")),
+                track_armor: mpath(c, s, "armor", "leftTrack").unwrap_or(0.0),
             }
         })
         .collect();
@@ -976,6 +1035,8 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         provision_slots: num(root, "provisionSlots").unwrap_or(3.0) as u32,
         hull_hp: num(hull, "maxHealth").unwrap_or(0.0),
         hull_weight: num(hull, "weight").unwrap_or(0.0),
+        hull_armor: parse_armor(child(hull, "armor")),
+        turret_position: vec3(child(hull, "turretPositions").and_then(|t| child_text(t, "turret"))),
         other_weight: first_weight("fuelTanks", &ctx.fuel) + first_weight("radios", &ctx.radios),
         speed_forward: speed.and_then(|s| num(s, "forward")).unwrap_or(0.0),
         speed_backward: speed.and_then(|s| num(s, "backward")).unwrap_or(0.0),
