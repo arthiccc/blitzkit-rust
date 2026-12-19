@@ -246,6 +246,15 @@ mod tests {
         }
         let plates = assemble(&raw, t, t.top_loadout(), 1.0);
         println!("{} plates for top loadout", plates.len());
+        for part in [Part::Hull, Part::Turret, Part::Gun] {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for p in plates.iter().filter(|p| p.part == part) {
+                for v in p.v { for k in 0..3 { lo[k] = lo[k].min(v[k]); hi[k] = hi[k].max(v[k]); } }
+            }
+            println!("{part:?} bbox {lo:?} .. {hi:?}");
+        }
+        let tu = &t.turrets[t.top_loadout().turret];
+        println!("hull pos {:?} turret pos {:?} gun pos {:?} turret model {} gun model {}", t.chassis.last().unwrap().hull_position, t.turret_position, tu.gun_position, tu.model_id, tu.guns.last().unwrap().model_id);
         for p in plates.iter().take(3) {
             println!("{:?} #{} {}mm spaced={} {:?}", p.part, p.armor_id, p.thickness, p.spaced, p.v[0]);
         }

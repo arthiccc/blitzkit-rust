@@ -72,12 +72,14 @@ fn parse_armor(n: Option<Node>) -> ArmorMap {
     m
 }
 
+/// A position from the tank files, in the same space as the converted models.
+/// The files use +Z forward, the models -Z forward, so Z flips (as in BlitzKit).
 fn vec3(s: Option<&str>) -> [f32; 3] {
     let v = nums(s.unwrap_or(""));
     [
         v.first().copied().unwrap_or(0.0) as f32,
         v.get(1).copied().unwrap_or(0.0) as f32,
-        v.get(2).copied().unwrap_or(0.0) as f32,
+        -v.get(2).copied().unwrap_or(0.0) as f32,
     ]
 }
 

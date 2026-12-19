@@ -350,3 +350,39 @@ fn walk(list: &[Value], out: &mut Vec<MeshNode>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BLITZ_MESH_DIR=<CollisionMeshes dir> cargo test meshes -- --nocapture
+    #[test]
+    fn meshes() {
+        let Ok(dir) = std::env::var("BLITZ_MESH_DIR") else { return };
+        let mut stems: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter_map(|n| n.strip_suffix(".sc2.dvpl").map(String::from))
+            .collect();
+        stems.sort();
+        let (mut ok, mut bad) = (0, 0);
+        for s in stems {
+            let p = std::path::Path::new(&dir);
+            let res = (|| -> Result<String, String> {
+                let sc2 = read_sc2(&crate::dvpl::read(&p.join(format!("{s}.sc2.dvpl")))?)?;
+                let scg = read_scg(&crate::dvpl::read(&p.join(format!("{s}.scg.dvpl")))?)?;
+                let nodes = mesh_nodes(&sc2);
+                let missing = nodes.iter().filter(|n| !scg.contains_key(&n.datasource)).count();
+                let joints = scg.values().filter(|g| g.joint.is_some()).count();
+                Ok(format!("{} nodes ({} missing geometry), {} groups ({} with armor ids): {}", nodes.len(), missing, scg.len(), joints,
+                    nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(" ")))
+            })();
+            match res {
+                Ok(m) => { ok += 1; println!("ok  {s}: {m}"); }
+                Err(e) => { bad += 1; println!("BAD {s}: {e}"); }
+            }
+        }
+        println!("{ok} ok, {bad} failed");
+    }
+}

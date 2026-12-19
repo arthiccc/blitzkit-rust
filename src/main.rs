@@ -878,7 +878,8 @@ impl App {
             ui.selectable_value(&mut av.mode, raster::ColorMode::Thickness, "Thickness");
             ui.checkbox(&mut av.show_spaced, "Show spaced armor");
             ui.separator();
-            for (label, yaw, pitch) in [("Front", 0.0f32, 0.12f32), ("Side", 90.0, 0.12), ("Rear", 180.0, 0.12), ("Top", 0.0, 1.45), ("3/4", 35.0, 0.35)] {
+            // the tank faces -Z, so "front" puts the camera at yaw 180
+            for (label, yaw, pitch) in [("Front", 180.0f32, 0.12f32), ("Side", 90.0, 0.12), ("Rear", 0.0, 0.12), ("Top", 180.0, 1.45), ("3/4", 215.0, 0.35)] {
                 if ui.small_button(label).clicked() {
                     if let Some(c) = &mut av.cam {
                         c.yaw = yaw.to_radians();
@@ -910,7 +911,7 @@ impl App {
             }
             let center = armor::scale(armor::add(lo, hi), 0.5);
             let radius = armor::dot(armor::sub(hi, lo), armor::sub(hi, lo)).sqrt() / 2.0;
-            av.cam = Some(raster::Camera { yaw: 35f32.to_radians(), pitch: 0.3, dist: radius * 2.6, target: center, fov: 0.6 });
+            av.cam = Some(raster::Camera { yaw: 215f32.to_radians(), pitch: 0.3, dist: radius * 2.6, target: center, fov: 0.6 });
             av.cam_for = Some(i);
         }
 

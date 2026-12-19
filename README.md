@@ -17,7 +17,7 @@ think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app
 - every stat ranked vs same tier + class, same tier, or all tanks
 - armor angle calc for ur shell
 
-**armor inspector** (new, still testing on real models)
+**armor inspector** (new)
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom
 - colored for ur shell: green pens, red doesn't, magenta bounces, orange HE splash
 - hover any plate: thickness, angle, effective armor, 2/3 caliber rule, % to pen
