@@ -354,7 +354,15 @@ impl App {
         }
 
         let find = |db: &Db, key: &str| db.tanks.iter().position(|x| x.key == key);
-        let steps: &[f64] = &[0.3, 0.6, 0.9, 1.2, 2.2, 4.0, 5.0, 6.0, 7.0, 8.5, 13.0, 14.5, 26.0, 28.5, 30.5, 33.0, 35.0, 38.0];
+        // armor tab: slow turn around the tank
+        if (32.0..44.0).contains(&t) && self.tab == Tab::Armor {
+            if let Some(c) = &mut self.armor.cam {
+                c.yaw = (215.0 + (t - 32.0) / 12.0 * 300.0).to_radians() as f32;
+                c.pitch = 0.3;
+            }
+        }
+
+        let steps: &[f64] = &[0.3, 0.6, 0.9, 1.2, 2.2, 4.0, 5.0, 6.0, 7.0, 8.5, 13.0, 14.5, 26.0, 28.5, 30.5, 31.5, 38.0, 41.0, 44.0, 44.5];
         while tour.done < steps.len() && t >= steps[tour.done] {
             let step = tour.done;
             tour.done += 1;
@@ -362,6 +370,7 @@ impl App {
             let sheridan = find(db, "A116_XM551");
             let t49 = find(db, "A100_T49");
             let cmp: Vec<usize> = ["A116_XM551", "A99_T92E1", "M103", "A100_T49"].iter().filter_map(|k| find(db, k)).collect();
+            let m103 = find(db, "M103");
             match step {
                 0 => self.search = "s".into(),
                 1 => self.search = "sh".into(),
@@ -395,8 +404,16 @@ impl App {
                         self.loadout = t.top_loadout();
                     }
                 }
-                15 => self.compare = cmp,
-                16 => self.tab = Tab::Compare,
+                15 => {
+                    if let Some(i) = m103 {
+                        self.select(i);
+                    }
+                    self.tab = Tab::Armor;
+                }
+                16 => self.armor.mode = raster::ColorMode::Thickness,
+                17 => self.armor.mode = raster::ColorMode::Penetration,
+                18 => self.compare = cmp,
+                19 => self.tab = Tab::Compare,
                 _ => {}
             }
         }

@@ -6,6 +6,12 @@ ur pc already has all the data. it's sitting in ur blitz folder. so why open a w
 
 think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app that lives on ur pc. built w/ Claude.
 
+![armor inspector](docs/armor.gif)
+
+![tankopedia](docs/tankopedia.gif)
+
+full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us tanks, ur install shows all of them)
+
 ## what u get
 
 **tankopedia**
