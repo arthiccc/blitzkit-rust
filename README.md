@@ -1,5 +1,13 @@
 # blitzkit-rust
 
+[![build](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml/badge.svg)](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml)
+![repo size](https://img.shields.io/github/repo-size/arthiccc/blitzkit-rust)
+![code size](https://img.shields.io/github/languages/code-size/arthiccc/blitzkit-rust)
+![top language](https://img.shields.io/github/languages/top/arthiccc/blitzkit-rust)
+![license](https://img.shields.io/github/license/arthiccc/blitzkit-rust)
+![last commit](https://img.shields.io/github/last-commit/arthiccc/blitzkit-rust)
+![unsafe](https://img.shields.io/badge/unsafe-0-brightgreen)
+
 **every wotb tank stat. offline. one exe.**
 
 ur pc already has all the data. it's sitting in ur blitz folder. so why open a website that needs servers + donations to stay alive? this just reads the game files directly and shows u everything. no server, no internet, no account. new patch drops? reopen the app, done.
@@ -51,6 +59,22 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 - crew skills not in yet, so blitzkit shows better reload etc (it assumes maxed crew)
 - autoreloader dpm = avg of its per-shell reloads
 - game data belongs to wargaming. none of it is in this repo, the app only reads ur own install
+
+## nerd stats
+
+| | |
+|---|---|
+| rust | ~3,500 lines (no blanks/comments), 9 files |
+| `unsafe` | 0 |
+| direct deps | 5: eframe, lz4_flex, roxmltree, serde_json, crc32fast |
+| crates in Cargo.lock | 430 (mostly egui + wgpu) |
+| windows build | ~6.3 MB zipped, CI builds it every push |
+| formats decoded | dvpl, xml, yaml, sc2, scg |
+| 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
+| loading | one thread per nation |
+| collision models tested | 13/13 tanks, all 9 nations, 0 parse errors |
+| tests | 4 (3 run against a real game install) |
+| game data in repo | 0 bytes |
 
 ## license
 
