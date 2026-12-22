@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use crate::armor::{self, Part, RawModel, ShotShell};
-use crate::data::{Class, Db, GunType, Loadout, Shell, Stats, Tank};
+use crate::data::{Class, Db, GunType, Loadout, Shell, Stats, Tank, roman};
 use crate::mods::{Item, Mods, Setup};
-use crate::raster::{self, Camera, ColorMode};
+use crate::raster::{self, Camera, ColorMode, Layers};
 use crate::rows::{self, Better};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,7 +59,7 @@ fn solid(s: &Shell) -> bool {
 }
 
 /// (whole tank, turret only) share of visible area the shell gets through.
-fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell) -> (f64, f64) {
+fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> (f64, f64) {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for v in plates.iter().filter(|p| p.part != Part::Gun).flat_map(|p| p.v) {
         for k in 0..3 {
@@ -76,23 +76,21 @@ fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell) -> (f64, f64) {
         target: armor::scale(armor::add(lo, hi), 0.5),
         fov: 2.0 * (radius / 60.0).atan(),
     };
-    let f = raster::render(plates, &cam, 180, 180, s, ColorMode::Penetration, true);
-    let (mut all, mut tur) = ((0.0, 0u32), (0.0, 0u32));
-    for y in 0..f.h {
-        for x in 0..f.w {
-            let Some((Some(p), sp, gap)) = f.pick(x, y) else { continue };
-            if plates[p].part == Part::Gun {
-                continue;
-            }
-            let (chance, _) = armor::shot(&f.hits[p], plates[p].thickness, sp.map(|k| (&f.hits[k], gap)), s);
-            all = (all.0 + chance as f64, all.1 + 1);
-            if plates[p].part == Part::Turret {
-                tur = (tur.0 + chance as f64, tur.1 + 1);
-            }
+    let f = raster::render(plates, &cam, px, px, s, ColorMode::Penetration, Layers { primary: true, spaced: true });
+    let (all, tur) = f.through(plates, s);
+    (all.unwrap_or(1.0), tur.unwrap_or(1.0))
+}
+
+/// The hull angle (0 to 45 degrees off straight-on) that lets the fewest shots in.
+pub fn bounce_angle(plates: &[armor::Plate], s: &ShotShell) -> (u32, f64) {
+    let mut best = (0, f64::MAX);
+    for a in (0..=45).step_by(5) {
+        let (w, _) = share(plates, a as f32, s, 140);
+        if w < best.1 - 0.005 {
+            best = (a, w);
         }
     }
-    let avg = |(sum, n): (f64, u32)| if n == 0 { 1.0 } else { sum / n as f64 };
-    (avg(all), avg(tur))
+    best
 }
 
 pub fn front(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell) -> Option<Front> {
@@ -104,33 +102,73 @@ pub fn front(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell) -> Option<Fron
     let (mut before, mut after, mut turret) = (0.0, 0.0, 0.0);
     let mut best = (0, f64::MAX);
     for a in [0u32, 10, 20, 30, 40] {
-        let (w, tu) = share(&plain, a as f32, s);
+        let (w, tu) = share(&plain, a as f32, s, 180);
         if w < best.1 - 0.005 {
             best = (a, w);
         }
         if a <= 20 {
             before += w / 3.0;
             turret += tu / 3.0;
-            after += share(&thick, a as f32, s).0 / 3.0;
+            after += share(&thick, a as f32, s, 180).0 / 3.0;
         }
     }
     Some(Front { whole: before, turret, armor_gain: before / after.max(0.001), best_angle: best })
 }
 
-/// The middle standard shell of the tier: what this tank usually gets shot with.
-pub fn usual_shell(db: &Db, t: &Tank) -> Option<ShotShell> {
+/// The middle shell of the tier, from one class or all of them: what a tank
+/// usually gets shot with. `premium` takes each gun's best penetrating shell.
+pub fn usual_shell(db: &Db, tier: u32, class: Option<Class>, premium: bool) -> Option<ShotShell> {
     let mut v: Vec<&Shell> = db
         .tanks
         .iter()
-        .filter(|p| !p.hidden && p.tier == t.tier)
+        .filter(|p| !p.hidden && p.tier == tier && class.is_none_or(|c| c == p.class))
         .filter_map(|p| {
             let l = p.top_loadout();
-            p.turrets.get(l.turret)?.guns.get(l.gun)?.shells.first()
+            let shells = &p.turrets.get(l.turret)?.guns.get(l.gun)?.shells;
+            if premium { best_pen(shells) } else { shells.first().filter(|s| solid(s)) }
         })
-        .filter(|s| solid(s))
         .collect();
     v.sort_by(|a, b| a.pen_near.total_cmp(&b.pen_near));
     v.get(v.len() / 2).map(|s| ShotShell::from(s, s.pen_near))
+}
+
+fn best_pen(shells: &[Shell]) -> Option<&Shell> {
+    shells.iter().max_by(|a, b| a.pen_near.total_cmp(&b.pen_near))
+}
+
+/// Up to `n` heavies of the tier, spread evenly over the list: the armor that
+/// premium ammo is for.
+pub fn target_tanks(db: &Db, tier: u32, n: usize) -> Vec<usize> {
+    let v: Vec<usize> = (0..db.tanks.len())
+        .filter(|i| {
+            let t = &db.tanks[*i];
+            !t.hidden && t.tier == tier && t.class == Class::Heavy
+        })
+        .collect();
+    let step = v.len().div_ceil(n.max(1)).max(1);
+    v.into_iter().step_by(step).collect()
+}
+
+/// What Calibrated Shells does for this gun's best penetrating shell.
+#[derive(Clone, Copy, Debug)]
+pub struct PenGain {
+    /// share of frontal hits that go in, without and with it
+    pub before: f64,
+    pub after: f64,
+}
+
+pub fn pen_gain(t: &Tank, l: Loadout, targets: &[Vec<armor::Plate>]) -> Option<PenGain> {
+    let sh = best_pen(&t.turrets.get(l.turret)?.guns.get(l.gun)?.shells)?;
+    // from the game files: 6% for AP and APCR, 7% for HEAT and HE
+    let boost = if solid(sh) { 1.06 } else { 1.07 };
+    if targets.is_empty() {
+        return None;
+    }
+    let mean = |f: f64| {
+        let s = ShotShell::from(sh, sh.pen_near * f);
+        targets.iter().map(|p| share(p, 10.0, &s, 110).0).sum::<f64>() / targets.len() as f64
+    };
+    Some(PenGain { before: mean(1.0), after: mean(boost) })
 }
 
 struct Ctx<'a> {
@@ -139,6 +177,7 @@ struct Ctx<'a> {
     fitted: Stats<'a>,
     goal: Goal,
     front: Option<Front>,
+    gain: Option<PenGain>,
     /// medians over the tier
     pen: f64,
     velocity: f64,
@@ -150,14 +189,29 @@ struct Ctx<'a> {
     turn_rank: f64,
     /// buffs with a duration among the picked consumables
     timed: usize,
+    consumables: &'a [String],
+    mods: &'a Mods,
 }
 
 impl Ctx<'_> {
+    fn plan_has(&self, key: &str) -> bool {
+        self.consumables.iter().any(|k| k == key)
+    }
     fn exposed(&self) -> bool {
         self.front.map(|f| f.whole > 0.6).unwrap_or(self.t.class != Class::Heavy)
     }
     fn no_turret(&self) -> bool {
         self.s.gun.yaw < 359.0
+    }
+
+    fn pen_is_fine(&self) -> String {
+        match (self.gain, best_pen(&self.s.gun.shells)) {
+            (Some(g), Some(sh)) => format!(
+                "Your {} already goes into tier {} heavies {:.0}% of the time from the front, and Calibrated Shells would only make it {:.0}%.",
+                sh.kind_short(), roman(self.t.tier), g.before * 100.0, g.after * 100.0
+            ),
+            _ => format!("Your {:.0} mm pen is fine for the tier.", self.s.pen_near),
+        }
     }
 
     /// How much this tank wants a piece of equipment, against 1.0, and why.
@@ -166,14 +220,22 @@ impl Ctx<'_> {
         let td = t.class == Class::TankDestroyer;
         let hit = |c: bool| if c { 1.1 } else { 0.9 };
         match key {
-            "rammer" => (1.0, format!("Your {:.0} mm pen is fine for the tier, so faster reload is worth more.", s.pen_near)),
-            "improvedVentilation" => {
-                (1.0, format!("Your {:.0} mm pen is fine for the tier, so take the crew boost: reload, aim, view and turning all improve.", s.pen_near))
-            }
-            "calibratedShells" => {
-                let limit = if self.goal == Goal::Damage { 0.92 } else { 0.98 };
-                (hit(s.pen_near < self.pen * limit), format!("Your {:.0} mm pen is below the tier's middle ({:.0} mm). A bounce costs more than a slower reload.", s.pen_near, self.pen))
-            }
+            "rammer" => (1.0, format!("{} Faster reload is worth more.", self.pen_is_fine())),
+            "improvedVentilation" => (1.0, format!("{} So take the crew boost: reload, aim, view and turning all improve.", self.pen_is_fine())),
+            "calibratedShells" => match (self.gain, best_pen(&s.gun.shells)) {
+                (Some(g), Some(sh)) => {
+                    // 5% off the reload is 5.3% more shots
+                    let more = g.after / g.before.max(0.01);
+                    (
+                        if more > 1.053 { 1.1 } else { 0.9 },
+                        format!(
+                            "For your {} ({:.0} mm): frontal hits on tier {} heavies go in {:.0}% of the time instead of {:.0}%. Worth more than 5% faster reload.",
+                            sh.kind_short(), sh.pen_near, roman(t.tier), g.after * 100.0, g.before * 100.0
+                        ),
+                    )
+                }
+                _ => (hit(s.pen_near < self.pen * 0.98), format!("Your {:.0} mm pen is below the tier's middle ({:.0} mm).", s.pen_near, self.pen)),
+            },
             "enhancedAimDrives" => (1.0, format!("Takes {:.2} s aim time down, so shots go off sooner after you stop.", s.aim_time)),
             "increasedPowderCharge" => (
                 hit(s.shell_speed < self.velocity * 0.8 || (td && self.exposed() && s.shell_speed < self.velocity)),
@@ -229,7 +291,7 @@ fn frac(v: f64, all: &[f64]) -> f64 {
     all.iter().filter(|x| **x > v + 1e-9).count() as f64 / all.len().max(1) as f64
 }
 
-pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>) -> Option<Plan> {
+pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>, gain: Option<PenGain>) -> Option<Plan> {
     let t = &db.tanks[i];
     let l = Loadout { shell: 0, ..l };
     let none = Mods::default();
@@ -272,16 +334,18 @@ pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>) -> 
         ("improvedAfterburning", "Get to the first good spot sooner, or out of a bad one."),
         ("afterburning", "Get to the first good spot sooner, or out of a bad one."),
     ];
+    let tungsten = [("tungstenTip", "Every shot deals 105–125% of average damage, 15% more on average. Pop it with a loaded gun.")];
     match goal {
         Goal::AllRound => {
             take(&recover, &mut setup);
             take(&burst, &mut setup);
+            take(&tungsten, &mut setup);
             take(&repair, &mut setup);
         }
         Goal::Damage => {
             take(&recover, &mut setup);
             take(&burst, &mut setup);
-            take(&[("tungstenTip", "Higher damage rolls for 15 s."), burst[2], burst[3], repair[0], burst[4]], &mut setup);
+            take(&[tungsten[0], burst[2], burst[3], repair[0], burst[4]], &mut setup);
         }
         Goal::Survival => {
             take(&recover, &mut setup);
@@ -318,6 +382,10 @@ pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>) -> 
         ("improved_fuel", "10% more engine power and turret speed."),
         ("regular_fuel", "3% more engine power and turret speed."),
     ];
+    let oil = [
+        ("improvedGearOil", "4 km/h more top speed and 6% more engine power. Slow tanks feel it the most."),
+        ("gearOil", "2 km/h more top speed and 3% more engine power."),
+    ];
     let powder = [("gunPowder", "Slow shells: 35% more velocity makes moving targets much easier.")];
     let slow = s.shell_speed < velocity * 0.9;
     let mut order: Vec<(String, String)> = vec![];
@@ -340,6 +408,10 @@ pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>) -> 
         }
         Goal::AllRound => {
             add(&hp);
+            if have.iter().any(|p| p.script == "GearOil") {
+                add(&fuel);
+                add(&oil);
+            }
             add(&f1);
         }
         Goal::Damage => {
@@ -366,10 +438,14 @@ pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>) -> 
     // ------------------------------------------------ equipment
     let pws: Vec<f64> = class.iter().map(|(_, p)| p.power_to_weight).collect();
     let turns: Vec<f64> = class.iter().map(|(_, p)| p.hull_traverse).collect();
+    let consumables = setup.consumables.clone();
     let mut c = Ctx {
+        consumables: &consumables,
+        mods: &none,
         t,
         goal,
         front,
+        gain,
         pen: tier(&|s| s.pen_near),
         velocity,
         camo: tier(&|s| s.camo_still),
@@ -394,7 +470,9 @@ pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>) -> 
         }
     }
     // consumables are left out: the tips should hold without a boost running
-    c.fitted = t.stats(l, &cat.build(t, &Setup { consumables: vec![], ..setup.clone() }))?;
+    let fitted = cat.build(t, &Setup { consumables: vec![], ..setup.clone() });
+    c.fitted = t.stats(l, &fitted)?;
+    c.mods = &fitted;
 
     // ------------------------------------------------ strengths and weaknesses
     const SHOWN: [(&str, &str); 14] = [
@@ -459,6 +537,16 @@ fn tips(c: &Ctx) -> Vec<String> {
         _ => format!("One {:.0} damage shot every {:.1} s. Long fights suit you better than single peeks.", f.damage, f.reload),
     });
 
+    if c.plan_has("tungstenTip") {
+        let m = c.mods;
+        let window = 15.0 * m.duration_f;
+        let reload = if c.plan_has("berserk") { f.reload / 1.17 } else { f.reload };
+        let shots = 1 + (window / reload.max(0.1)) as u32;
+        let with = if c.plan_has("berserk") { " together with Adrenaline" } else { "" };
+        let n = if s.gun_type == GunType::Regular && shots > 1 { format!(" You get {shots} shots in its {window:.0} s.") } else { String::new() };
+        out.push(format!("Tungsten Rounds: {:.0} damage becomes {:.0}. Use it{with} when the gun is loaded.{n}", f.damage, f.damage * 1.15));
+    }
+
     // ---- where to put the armor
     if let Some(fr) = c.front {
         let (angle, at) = fr.best_angle;
@@ -514,9 +602,15 @@ mod tests {
         for (i, t) in db.tanks.iter().enumerate() {
             let l = t.top_loadout();
             let raw = armor::load_raw(&path, t).ok();
-            let fr = raw.zip(usual_shell(&db, t)).and_then(|(r, s)| front(&r, t, l, &s));
+            let fr = raw.zip(usual_shell(&db, t.tier, None, false)).and_then(|(r, s)| front(&r, t, l, &s));
+            let targets: Vec<_> = target_tanks(&db, t.tier, 10)
+                .into_iter()
+                .filter_map(|j| Some(armor::assemble(&armor::load_raw(&path, &db.tanks[j]).ok()?, &db.tanks[j], db.tanks[j].top_loadout(), 1.0)))
+                .collect();
+            let gain = pen_gain(t, l, &targets);
+            println!("{} {gain:?}", t.name);
             for goal in Goal::ALL {
-                let p = plan(&db, i, l, goal, fr).unwrap();
+                let p = plan(&db, i, l, goal, fr, gain).unwrap();
                 let ext = t.extended_tags(l);
                 assert!(p.setup.consumables.len() <= t.consumable_slots as usize);
                 assert!(p.setup.provisions.len() <= t.provision_slots as usize);

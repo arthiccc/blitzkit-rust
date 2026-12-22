@@ -271,6 +271,8 @@ pub struct Tank {
     unlock_targets: Vec<(String, f64)>,
     pub crew: Vec<String>,
     pub equipment_preset: String,
+    /// special mode -> combat role
+    pub roles: Vec<(String, String)>,
     pub consumable_slots: u32,
     pub provision_slots: u32,
     pub hull_hp: f64,
@@ -379,10 +381,6 @@ impl Tank {
         Some((self.id << 8) | (nation << 4) | 1)
     }
 
-    pub fn is_tech_tree(&self) -> bool {
-        !(self.premium || self.collector)
-    }
-
     pub fn type_label(&self) -> &'static str {
         if self.collector {
             "Collector"
@@ -440,7 +438,7 @@ impl Tank {
             _ => None,
         };
 
-        let damage = shell.map(|s| s.damage).unwrap_or(0.0);
+        let damage = shell.map(|s| s.damage).unwrap_or(0.0) * m.damage_f;
         let dpm = match (gun_type, gun.clip) {
             (GunType::Autoreloader, _) => {
                 let cycle: f64 = reloads.iter().sum();
@@ -524,7 +522,6 @@ fn crew_factor(level: f64) -> f64 {
 pub struct Db {
     pub version: String,
     pub tanks: Vec<Tank>,
-    pub nations: Vec<String>,
     pub catalog: Catalog,
     pub warnings: Vec<String>,
 }
@@ -652,8 +649,11 @@ impl Strings {
     }
 }
 
-/// "headOfCheese" or "ration_czech_hq" -> "Head of cheese", "Ration czech hq"
+/// "headOfCheese" or "ration_czech_hq" -> "Head of cheese", "Czech food (big)"
 fn words(key: &str) -> String {
+    if let Some((who, size)) = key.strip_prefix("ration_").and_then(|k| k.split_once('_')) {
+        return format!("{} food ({})", title_case(who), if size == "hq" { "big" } else { "small" });
+    }
     let mut out = String::new();
     for c in key.chars() {
         if c == '_' {
@@ -734,7 +734,7 @@ pub fn load(install: &Path) -> Result<Db, String> {
     let (catalog, cat_warn) = mods::load_catalog(&vehicles_dir(install).join("common"), &strings);
     warnings.extend(cat_warn);
 
-    Ok(Db { version, tanks, nations, catalog, warnings })
+    Ok(Db { version, tanks, catalog, warnings })
 }
 
 /// Turns each tank's "unlocks vehicle X" entries into parent/child links.
@@ -1098,6 +1098,9 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         children: vec![],
         unlock_targets,
         crew,
+        roles: child(entry, "combatRole")
+            .map(|c| elems(c).map(|m| (m.tag_name().name().to_string(), text(m).to_string())).collect())
+            .unwrap_or_default(),
         equipment_preset: child_text(root, "optDevicePreset").unwrap_or("defaultPreset").to_string(),
         consumable_slots: num(root, "consumableSlots").unwrap_or(3.0) as u32,
         provision_slots: num(root, "provisionSlots").unwrap_or(3.0) as u32,

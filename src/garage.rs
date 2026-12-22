@@ -348,7 +348,9 @@ impl Page<'_> {
             });
             let desc: Vec<&str> = it.description.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
             ui.add(egui::Label::new(RichText::new(desc.join("\n")).size(13.5).color(Color32::from_gray(175))).wrap());
-            let times: Vec<String> = [("Lasts", it.duration), ("Cooldown", it.cooldown)]
+            // the equipment that changes consumables counts, as in the garage
+            let m = self.db.catalog.build(self.t, setup);
+            let times: Vec<String> = [("Lasts", it.duration.map(|v| v * m.duration_f)), ("Cooldown", it.cooldown.map(|v| (v / m.cooldown_speed).floor()))]
                 .iter()
                 .filter_map(|(n, v)| v.map(|v| format!("{n} {v:.0} s")))
                 .collect();
@@ -530,6 +532,43 @@ fn category_mark(ui: &Ui, c: egui::Pos2, kind: usize) {
             p.line_segment([c + vec2(-1.5, 2.0), c + vec2(3.0, -3.0)], s);
             p.circle_filled(c + vec2(-1.5, 2.0), 1.8, s.color);
         }
+    }
+}
+
+/// The skills a tank gets in special modes, as a card next to its modules.
+pub fn skill_card(ui: &mut Ui, db: &Db, t: &Tank, icons: &mut Icons, width: f32) {
+    let skills = db.catalog.skills_of(t);
+    if skills.is_empty() {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 54.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(4), PANEL);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 3.0))).layout(egui::Layout::left_to_right(egui::Align::Min)),
+    );
+    ui.spacing_mut().item_spacing = vec2(6.0, 1.0);
+    for (_, mode) in crate::mods::MODES {
+        let mine: Vec<&Item> = skills.iter().filter(|s| s.0 == mode).map(|s| s.1).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        ui.vertical(|ui| {
+            ui.set_width(100.0);
+            ui.label(RichText::new(mode).small().weak());
+            ui.horizontal(|ui| {
+                for s in mine {
+                    let r = match icons.item(ui.ctx(), &s.icon, 32.0) {
+                        Some(tex) => ui.image((tex.id(), Vec2::splat(32.0))),
+                        None => ui.label(RichText::new(&s.name).size(12.5)),
+                    };
+                    r.on_hover_ui(|ui| {
+                        ui.set_max_width(320.0);
+                        ui.label(RichText::new(&s.name).size(15.0).color(Color32::WHITE));
+                        ui.label(s.description.trim());
+                    });
+                }
+            });
+        });
     }
 }
 

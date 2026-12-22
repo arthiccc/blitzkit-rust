@@ -16,13 +16,21 @@ think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app
 
 ![armor inspector](docs/armor.gif)
 
+![armor heatmap](docs/heatmap.png)
+
 ![tankopedia](docs/tankopedia.png)
 
 full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us tanks, ur install shows all of them, older ui)
 
 ## what u get
 
+**filters**
+- icon tiles like the game's own tank filter: tier, class, tech tree/premium/collector, nation, single shot/autoloader/autoreloader
+- find tanks by their mad games + uprising skills
+- one button clears everything, ur open tank stays open
+
 **tankopedia**
+- mode skills on every tank page
 - price, sell price, research xp, tank id, full tech tree line w/ total xp + credits
 - any module combo, any shell, stock/top in one click
 - garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes
@@ -34,9 +42,13 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - every stat ranked vs same tier + class, same tier, or all tanks
 - armor angle calc for ur shell
 
-**armor inspector** (new)
+**armor inspector**
+- heatmap: armor the shell has to beat at that angle vs its pen. rotate and it updates
+- shoot it w/ its own gun or a typical light/medium/heavy/td of the tier, standard or premium ammo
+- "x% of hits go in from here" + a best angle button that turns the hull for u
+- toggle primary armor, spaced armor, gun
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom
-- colored for ur shell: green pens, red doesn't, magenta bounces, orange HE splash
+- pen or bounce view: green pens, red doesn't, magenta bounces, orange HE splash
 - hover any plate: thickness, angle, effective armor, 2/3 caliber rule, % to pen
 
 **compare**
@@ -69,7 +81,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 
 | | |
 |---|---|
-| rust | ~4,900 lines (no blanks/comments), 12 files |
+| rust | ~5,400 lines (no blanks/comments), 13 files |
 | `unsafe` | 0 |
 | direct deps | 6: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp |
 | crates in Cargo.lock | 431 (mostly egui + wgpu) |
@@ -77,8 +89,8 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 | formats decoded | dvpl, xml, yaml, sc2, scg, packed webp atlases |
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
-| collision models tested | 13/13 tanks, all 9 nations, 0 parse errors |
-| tests | 9 (5 run against a real game install) |
+| collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
+| tests | 10 (6 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

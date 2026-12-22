@@ -41,6 +41,11 @@ pub struct Mods {
     pub armor_f: f64,
     /// crew level bonus from food and ventilation, in percent
     pub crew_pct: f64,
+    /// average shell damage (Tungsten Rounds)
+    pub damage_f: f64,
+    /// consumables: cooldown divider and duration multiplier
+    pub cooldown_speed: f64,
+    pub duration_f: f64,
 }
 
 impl Default for Mods {
@@ -69,6 +74,9 @@ impl Default for Mods {
             speed_bwd_add: 0.0,
             armor_f: 1.0,
             crew_pct: 0.0,
+            damage_f: 1.0,
+            cooldown_speed: 1.0,
+            duration_f: 1.0,
         }
     }
 }
@@ -147,6 +155,8 @@ pub struct Item {
     pub filter: Option<Filter>,
     pub cooldown: Option<f64>,
     pub duration: Option<f64>,
+    /// file it came from, e.g. "madgames"
+    pub source: String,
 }
 
 impl Item {
@@ -176,11 +186,15 @@ impl Item {
                     "additiveShotDispersionFactor" => m.disp_factor_f *= f,
                     "shotDispersionAngleFactor" => m.dispersion_f *= f,
                     "armorHomogenizationFactor" => m.armor_f *= f,
+                    "equipmentDurationFactor" => m.duration_f *= f,
                     _ => {}
                 }
             }
             "Stimulator" => m.crew_pct += self.v("crewLevelIncrease"),
             "StaticAdditiveDevice" if self.attribute == "crewLevelIncrease" => m.crew_pct += self.v("value"),
+            "StaticAdditiveDevice" if self.attribute == "equipmentReloadBoost" => m.cooldown_speed += self.v("value"),
+            // rolls land between the two factors instead of the usual spread around 1
+            "TungstenTip" => m.damage_f *= (self.v("minDamageFactor") + self.v("maxDamageFactor")) / 2.0,
             "CalibratedShells" => {
                 for kind in ["ARMOR_PIERCING", "ARMOR_PIERCING_CR", "HOLLOW_CHARGE", "HIGH_EXPLOSIVE", "ARMOR_PIERCING_HE"] {
                     *m.pen.entry(kind.into()).or_default() += self.v(kind);
@@ -263,7 +277,14 @@ pub struct Catalog {
     pub provisions: Vec<Item>,
     /// module or crew member -> chance that a shell passing through damages it
     pub hit_chance: HashMap<String, f64>,
+    /// skills tanks get in special modes, by key
+    pub skills: HashMap<String, Item>,
+    /// combat role -> the skills it brings
+    pub roles: HashMap<String, Vec<String>>,
 }
+
+/// Special modes where each tank has its own skills: (name in the files, name in game).
+pub const MODES: [(&str, &str); 2] = [("arcade", "Mad Games"), ("hellgames", "Uprising")];
 
 /// User choices for one tank.
 #[derive(Clone, Default, PartialEq)]
@@ -275,6 +296,32 @@ pub struct Setup {
 }
 
 impl Catalog {
+    /// (mode, skill) for every special mode this tank has a role in.
+    pub fn skills_of(&self, t: &Tank) -> Vec<(&'static str, &Item)> {
+        let mut out = vec![];
+        for (mode, title) in MODES {
+            let keys = t.roles.iter().find(|r| r.0 == mode).and_then(|r| self.roles.get(&r.1));
+            for k in keys.into_iter().flatten() {
+                if let Some(i) = self.skills.get(k) {
+                    out.push((title, i));
+                }
+            }
+        }
+        out
+    }
+
+    /// The skills handed out in a mode, by name. Test roles are left out.
+    pub fn skills_in(&self, mode: &str) -> Vec<&Item> {
+        let file = if mode == "arcade" { "madgames" } else { mode };
+        let mut v: Vec<&Item> = self
+            .skills
+            .values()
+            .filter(|i| i.source == file && self.roles.values().flatten().any(|k| k == &i.key))
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
+    }
+
     pub fn preset_for(&self, t: &Tank) -> Option<&Preset> {
         self.presets.get(&t.equipment_preset).or_else(|| self.presets.get("defaultPreset"))
     }
@@ -385,7 +432,36 @@ pub fn load_catalog(common: &Path, strings: &Strings) -> (Catalog, Vec<String>) 
                 .collect();
         }
     }
+    // special modes: their skills, and which role has which
+    for group in ["consumables", "provisions"] {
+        for file in ["madgames", "hellgames"] {
+            let Some(src) = read(&format!("{group}/{file}.xml")) else { continue };
+            let Ok(doc) = Document::parse(&src) else { continue };
+            for d in elems(doc.root_element()).filter(|d| child(*d, "script").is_some()) {
+                let it = Item { source: file.into(), ..parse_item(d, strings) };
+                cat.skills.insert(it.key.clone(), it);
+            }
+        }
+    }
+    if let Some(src) = read("combat_roles.yaml") {
+        cat.roles = parse_roles(&src);
+    }
     (cat, warn)
+}
+
+/// `role:` followed by `default_abilities: ['a', 'b']`
+fn parse_roles(src: &str) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    let mut role = String::new();
+    for line in src.lines() {
+        if let Some(list) = line.trim().strip_prefix("default_abilities:") {
+            let keys = list.split(',').map(|k| k.trim_matches(|c: char| " []'\"".contains(c)).to_string());
+            out.insert(role.clone(), keys.filter(|k| !k.is_empty()).collect());
+        } else if !line.starts_with(' ') {
+            role = line.trim().trim_end_matches(':').to_string();
+        }
+    }
+    out
 }
 
 fn parse_item(d: Node, strings: &Strings) -> Item {
@@ -413,9 +489,14 @@ fn parse_item(d: Node, strings: &Strings) -> Item {
     }
 
     let name = child_text(d, "userString").map(|k| strings.get(k, &key)).unwrap_or_else(|| key.clone());
-    let description = child_text(d, "description")
+    let mut description = child_text(d, "description")
         .map(|k| fill(&strings.get(k, ""), &params))
         .unwrap_or_default();
+    if description.is_empty() && vals.contains_key("maxDamageFactor") {
+        // the client's text files don't have this one; wording from its numbers
+        let pct = |k: &str| (vals.get(k).copied().unwrap_or(1.0) * 100.0).round();
+        description = format!("Every shot deals {}–{}% of average damage.", pct("minDamageFactor"), pct("maxDamageFactor"));
+    }
 
     Item {
         name,
@@ -426,6 +507,7 @@ fn parse_item(d: Node, strings: &Strings) -> Item {
         filter: child(d, "vehicleFilter").map(parse_filter),
         cooldown: vals.get("cooldown").copied(),
         duration: vals.get("duration").copied(),
+        source: String::new(),
         vals,
         key,
     }

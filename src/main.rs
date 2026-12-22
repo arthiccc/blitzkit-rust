@@ -4,6 +4,7 @@ mod armor;
 mod data;
 mod dava;
 mod dvpl;
+mod filters;
 mod garage;
 mod guide;
 mod icons;
@@ -19,6 +20,7 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui::{self, Color32, RichText};
 
 use data::{Class, Db, Loadout, Tank, nation_label, roman};
+use filters::Filters;
 use icons::Icons;
 use mods::{Mods, Setup};
 use rows::{Row, Section};
@@ -41,20 +43,11 @@ fn main() -> eframe::Result {
     eframe::run_native("blitzkit-rust", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
-const GOLD: Color32 = Color32::from_rgb(255, 200, 92);
-
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Tankopedia,
     Armor,
     Compare,
-}
-
-#[derive(PartialEq, Clone, Copy)]
-enum Shop {
-    All,
-    TechTree,
-    Premium,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -76,12 +69,9 @@ struct App {
     loading: Option<Receiver<Result<Db, String>>>,
     error: Option<String>,
 
-    search: String,
-    tiers: [bool; 12],
-    classes: Vec<Class>,
-    nation: Option<String>,
-    shop: Shop,
-    show_hidden: bool,
+    filters: Filters,
+    /// scroll the list to the open tank on the next frame
+    reveal: bool,
 
     selected: Option<usize>,
     loadout: Loadout,
@@ -109,6 +99,17 @@ struct GuideState {
     key: Option<(usize, [usize; 4], guide::Goal)>,
     plan: Option<guide::Plan>,
     fitted_for: Option<(usize, [usize; 4], guide::Goal)>,
+    /// armor of the tier's heavies, for the last tier looked at
+    targets: Option<(u32, Vec<Vec<armor::Plate>>)>,
+}
+
+/// Whose gun colors the armor view.
+#[derive(PartialEq, Clone, Copy)]
+enum Shooter {
+    /// this tank's own gun and ammo
+    Own,
+    /// the middle gun of a class at this tier
+    Typical(Class),
 }
 
 struct ArmorView {
@@ -117,7 +118,12 @@ struct ArmorView {
     cam: Option<raster::Camera>,
     cam_for: Option<usize>,
     mode: raster::ColorMode,
-    show_spaced: bool,
+    layers: raster::Layers,
+    show_gun: bool,
+    shooter: Shooter,
+    premium: bool,
+    /// share of hits that go in from the current camera
+    share: Option<f64>,
     frame: Option<raster::Frame>,
     texture: Option<egui::TextureHandle>,
     /// what the current frame was drawn for
@@ -147,12 +153,8 @@ impl App {
             db: None,
             loading: None,
             error: None,
-            search: String::new(),
-            tiers: [false; 12],
-            classes: vec![],
-            nation: None,
-            shop: Shop::All,
-            show_hidden: false,
+            filters: Filters::default(),
+            reveal: false,
             selected: None,
             loadout: Loadout::default(),
             setup: Setup::default(),
@@ -167,8 +169,12 @@ impl App {
                 raw: HashMap::new(),
                 cam: None,
                 cam_for: None,
-                mode: raster::ColorMode::Penetration,
-                show_spaced: true,
+                mode: raster::ColorMode::Heat,
+                layers: raster::Layers { primary: true, spaced: true },
+                show_gun: true,
+                shooter: Shooter::Own,
+                premium: false,
+                share: None,
                 frame: None,
                 texture: None,
                 drawn: String::new(),
@@ -182,6 +188,7 @@ impl App {
                 key: None,
                 plan: None,
                 fitted_for: None,
+                targets: None,
             },
         };
         #[cfg(debug_assertions)]
@@ -220,6 +227,7 @@ impl App {
                     self.compare.clear();
                     self.peers = None;
                     self.guide.key = None;
+                    self.guide.targets = None;
                     // debug-only helper for screenshots: BLITZKIT_DEMO=compare|<tank key>
                     #[cfg(debug_assertions)]
                     if let Ok(mode) = std::env::var("BLITZKIT_DEMO") {
@@ -248,30 +256,6 @@ impl App {
         }
     }
 
-    fn visible(&self, t: &Tank) -> bool {
-        if t.hidden && !self.show_hidden {
-            return false;
-        }
-        if self.tiers.iter().any(|b| *b) && !self.tiers.get(t.tier as usize).copied().unwrap_or(false) {
-            return false;
-        }
-        if !self.classes.is_empty() && !self.classes.contains(&t.class) {
-            return false;
-        }
-        if let Some(n) = &self.nation {
-            if &t.nation != n {
-                return false;
-            }
-        }
-        match self.shop {
-            Shop::TechTree if !t.is_tech_tree() => return false,
-            Shop::Premium if t.is_tech_tree() => return false,
-            _ => {}
-        }
-        let q = self.search.trim().to_lowercase();
-        q.is_empty() || t.name.to_lowercase().contains(&q) || t.key.to_lowercase().contains(&q)
-    }
-
     fn select(&mut self, i: usize) {
         if let Some(db) = &self.db {
             self.selected = Some(i);
@@ -292,8 +276,20 @@ impl App {
         if self.guide.key != Some(key) {
             let install = PathBuf::from(self.path.trim());
             let raw = self.armor.raw.entry(i).or_insert_with(|| armor::load_raw(&install, t));
-            let front = raw.as_ref().ok().zip(guide::usual_shell(db, t)).and_then(|(r, s)| guide::front(r, t, l, &s));
-            self.guide.plan = guide::plan(db, i, l, self.guide.goal, front);
+            let front = raw.as_ref().ok().zip(guide::usual_shell(db, t.tier, None, false)).and_then(|(r, s)| guide::front(r, t, l, &s));
+            if self.guide.targets.as_ref().is_none_or(|x| x.0 != t.tier) {
+                let mut plates = vec![];
+                for j in guide::target_tanks(db, t.tier, 10) {
+                    let o = &db.tanks[j];
+                    let raw = self.armor.raw.entry(j).or_insert_with(|| armor::load_raw(&install, o));
+                    if let Ok(r) = raw {
+                        plates.push(armor::assemble(r, o, o.top_loadout(), 1.0));
+                    }
+                }
+                self.guide.targets = Some((t.tier, plates));
+            }
+            let gain = self.guide.targets.as_ref().and_then(|x| guide::pen_gain(t, l, &x.1));
+            self.guide.plan = guide::plan(db, i, l, self.guide.goal, front, gain);
             self.guide.key = Some(key);
         }
         if self.guide.auto_fit && self.guide.fitted_for != Some(key) {
@@ -434,15 +430,15 @@ impl App {
             let cmp: Vec<usize> = ["A116_XM551", "A99_T92E1", "M103", "A100_T49"].iter().filter_map(|k| find(db, k)).collect();
             let m103 = find(db, "M103");
             match step {
-                0 => self.search = "s".into(),
-                1 => self.search = "sh".into(),
-                2 => self.search = "she".into(),
-                3 => self.search = "sher".into(),
+                0 => self.filters.search = "s".into(),
+                1 => self.filters.search = "sh".into(),
+                2 => self.filters.search = "she".into(),
+                3 => self.filters.search = "sher".into(),
                 4 => {
                     if let Some(i) = sheridan {
                         self.select(i);
                     }
-                    self.search.clear();
+                    self.filters.search.clear();
                 }
                 5 => self.setup.equipment[0][0] = 1,
                 6 => self.setup.equipment[0][2] = 1,
@@ -532,67 +528,31 @@ impl App {
 
     fn side_list(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("list").default_size(300.0).show(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search tanks…"));
-
-            ui.horizontal_wrapped(|ui| {
-                for t in 1..=10u32 {
-                    ui.toggle_value(&mut self.tiers[t as usize], roman(t));
-                }
-            });
-            ui.horizontal(|ui| {
-                for c in Class::ALL {
-                    let mut on = self.classes.contains(&c);
-                    if ui.toggle_value(&mut on, c.label()).changed() {
-                        if on {
-                            self.classes.push(c);
-                        } else {
-                            self.classes.retain(|x| *x != c);
-                        }
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                let nations = self.db.as_ref().map(|d| d.nations.clone()).unwrap_or_default();
-                egui::ComboBox::from_id_salt("nation")
-                    .selected_text(self.nation.as_deref().map(nation_label).unwrap_or("All nations".into()))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.nation, None, "All nations");
-                        for n in nations {
-                            let label = nation_label(&n);
-                            ui.selectable_value(&mut self.nation, Some(n), label);
-                        }
-                    });
-                egui::ComboBox::from_id_salt("shop")
-                    .selected_text(match self.shop {
-                        Shop::All => "All",
-                        Shop::TechTree => "Tech tree",
-                        Shop::Premium => "Premium",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.shop, Shop::All, "All");
-                        ui.selectable_value(&mut self.shop, Shop::TechTree, "Tech tree");
-                        ui.selectable_value(&mut self.shop, Shop::Premium, "Premium");
-                    });
-            });
-            ui.checkbox(&mut self.show_hidden, "Show test / removed tanks");
+            let Some(db) = &self.db else { return };
+            let top = db.tanks.iter().filter(|t| !t.hidden).map(|t| t.tier).max().unwrap_or(10);
+            if self.filters.show(ui, &mut self.icons, &db.catalog, top) {
+                self.reveal = true;
+            }
             ui.separator();
 
-            let Some(db) = &self.db else { return };
-            let rows: Vec<usize> = (0..db.tanks.len()).filter(|i| self.visible(&db.tanks[*i])).collect();
-            ui.label(RichText::new(format!("{} shown", rows.len())).weak());
+            let rows: Vec<usize> = (0..db.tanks.len()).filter(|i| self.filters.matches(&db.tanks[*i], &db.catalog)).collect();
+            ui.label(RichText::new(format!("{} tanks", rows.len())).weak());
+            if rows.is_empty() {
+                ui.label("No tank matches all of these filters.");
+            }
 
             let mut clicked = None;
-            let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_h, rows.len(), |ui, range| {
+            const ROW: f32 = 24.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut area = egui::ScrollArea::vertical().auto_shrink(false);
+            if std::mem::take(&mut self.reveal) {
+                if let Some(at) = rows.iter().position(|i| self.selected == Some(*i)) {
+                    area = area.vertical_scroll_offset((at as f32 * ROW - 160.0).max(0.0));
+                }
+            }
+            area.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for &i in &rows[range] {
-                    let t = &db.tanks[i];
-                    let mut label = RichText::new(format!("{:>4}  {}", roman(t.tier), t.name));
-                    if !t.is_tech_tree() {
-                        label = label.color(GOLD);
-                    }
-                    let resp = ui.selectable_label(self.selected == Some(i), label);
-                    let resp = resp.on_hover_text(format!("{} • {} • {}", t.class.label(), nation_label(&t.nation), t.key));
-                    if resp.clicked() {
+                    if tank_row(ui, &mut self.icons, &db.tanks[i], self.selected == Some(i)).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -723,13 +683,21 @@ impl App {
             ];
             let per_row = if ui.available_width() >= 960.0 { 4 } else { 2 };
             let width = ((ui.available_width() - 12.0) / per_row as f32 - 8.0).min(330.0);
+            let mut skills_done = false;
             for row in cards.chunks_mut(per_row) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (kind, sel, items) in row {
                         module_card(ui, &mut self.icons, kind, width, sel, items);
                     }
+                    if !skills_done && ui.available_width() >= 222.0 {
+                        garage::skill_card(ui, db, t, &mut self.icons, 222.0);
+                        skills_done = true;
+                    }
                 });
+            }
+            if !skills_done {
+                garage::skill_card(ui, db, t, &mut self.icons, 222.0);
             }
             // the turret may just have changed, and with it the guns
             l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
@@ -924,47 +892,89 @@ impl App {
             ui.label("This gun has no shells.");
             return;
         };
-        let ss = armor::ShotShell::from(shell, stats.pen_near);
+        let own = armor::ShotShell::from(shell, stats.pen_near);
 
         // ---- controls
         let l = &mut self.loadout;
+        let mut ss = own;
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{} {}", roman(t.tier), t.name));
             module_combo(ui, "Turret", "a_turret", &mut l.turret, t.turrets.iter().map(|m| (m.tier, m.name.as_str())));
             l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
             module_combo(ui, "Gun", "a_gun", &mut l.gun, t.turrets[l.turret].guns.iter().map(|m| (m.tier, m.name.as_str())));
-            let gun = &t.turrets[l.turret].guns[l.gun];
-            l.shell = l.shell.min(gun.shells.len().saturating_sub(1));
-            ui.label("Shot with");
-            egui::ComboBox::from_id_salt("a_shell")
-                .selected_text(format!("{} {:.0} mm", gun.shells[l.shell].kind_short(), stats.pen_near))
-                .show_ui(ui, |ui| {
-                    for (k, s) in gun.shells.iter().enumerate() {
-                        ui.selectable_value(&mut l.shell, k, format!("{} {:.0} mm ({})", s.kind_short(), s.pen_near, s.name));
-                    }
-                });
         });
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut av.mode, raster::ColorMode::Penetration, "Penetration");
-            ui.selectable_value(&mut av.mode, raster::ColorMode::Thickness, "Thickness");
-            ui.checkbox(&mut av.show_spaced, "Show spaced armor");
+            ui.label("Shot by");
+            let tier = roman(t.tier);
+            let one = |c: Class| match c {
+                Class::Light => "light",
+                Class::Medium => "medium",
+                Class::Heavy => "heavy",
+                _ => "TD",
+            };
+            let name = |s: Shooter| match s {
+                Shooter::Own => "This tank's gun".to_string(),
+                Shooter::Typical(c) => format!("Typical tier {tier} {}", one(c)),
+            };
+            egui::ComboBox::from_id_salt("a_shooter").width(170.0).selected_text(name(av.shooter)).show_ui(ui, |ui| {
+                for s in std::iter::once(Shooter::Own).chain(Class::ALL.map(Shooter::Typical)) {
+                    ui.selectable_value(&mut av.shooter, s, name(s));
+                }
+            });
+            match av.shooter {
+                Shooter::Own => {
+                    let gun = &t.turrets[l.turret].guns[l.gun];
+                    l.shell = l.shell.min(gun.shells.len().saturating_sub(1));
+                    for (k, s) in gun.shells.iter().enumerate() {
+                        let pen = s.pen_near * (1.0 + m.pen_pct(&s.kind) / 100.0);
+                        ui.selectable_value(&mut l.shell, k, format!("{} {pen:.0} mm", s.kind_short())).on_hover_text(&s.name);
+                    }
+                }
+                Shooter::Typical(c) => {
+                    ui.selectable_value(&mut av.premium, false, "Standard ammo");
+                    ui.selectable_value(&mut av.premium, true, "Premium ammo");
+                    match guide::usual_shell(db, t.tier, Some(c), av.premium) {
+                        Some(u) => {
+                            ss = u;
+                            ui.label(RichText::new(format!("{:.0} mm, the middle one of its class", u.pen)).weak());
+                        }
+                        None => {
+                            ui.weak("No such tank at this tier, using this tank's gun.");
+                        }
+                    }
+                }
+            }
+        });
+        let mut best_angle = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut av.mode, raster::ColorMode::Heat, "Heatmap").on_hover_text("Armor the shell has to beat at this angle");
+            ui.selectable_value(&mut av.mode, raster::ColorMode::Penetration, "Pen or bounce");
+            ui.selectable_value(&mut av.mode, raster::ColorMode::Thickness, "Thickness").on_hover_text("Plain plate thickness, no angles");
+            ui.separator();
+            ui.weak("Show");
+            ui.toggle_value(&mut av.layers.primary, "Primary armor");
+            ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
+            ui.toggle_value(&mut av.show_gun, "Gun and mantlet");
             ui.separator();
             // the tank faces -Z, so "front" puts the camera at yaw 180
-            for (label, yaw, pitch) in [("Front", 180.0f32, 0.12f32), ("Side", 90.0, 0.12), ("Rear", 0.0, 0.12), ("Top", 180.0, 1.45), ("3/4", 215.0, 0.35)] {
-                if ui.small_button(label).clicked() {
+            for (label, yaw, pitch) in [("Front", 180.0f32, 0.05f32), ("Side", 90.0, 0.05), ("Rear", 0.0, 0.05), ("Top", 180.0, 1.45), ("3/4", 215.0, 0.35)] {
+                if ui.button(label).clicked() {
                     if let Some(c) = &mut av.cam {
                         c.yaw = yaw.to_radians();
                         c.pitch = pitch;
                     }
                 }
             }
-            ui.label(RichText::new("drag to rotate, scroll to zoom").small().weak());
+            best_angle = ui.button("★ Best angle").on_hover_text("Turns the hull to where the fewest of these shots go in").clicked();
         });
 
         // ---- geometry for this setup
-        let geo_key = format!("{i}:{}:{}:{}:{}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f);
+        let geo_key = format!("{i}:{}:{}:{}:{}:{}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun);
         if !av.drawn.starts_with(&format!("{geo_key}|")) {
             av.plates = armor::assemble(raw, t, self.loadout, m.armor_f as f32);
+            if !av.show_gun {
+                av.plates.retain(|p| p.part != armor::Part::Gun);
+            }
         }
         if av.plates.is_empty() {
             ui.label("No armor plates found for this module setup.");
@@ -986,15 +996,23 @@ impl App {
             av.cam_for = Some(i);
         }
 
+        if best_angle {
+            let (a, _) = guide::bounce_angle(&av.plates, &ss);
+            if let Some(c) = &mut av.cam {
+                c.yaw = (180.0 + a as f32).to_radians();
+                c.pitch = 0.05;
+            }
+        }
+
         // ---- modules and crew beside the model
-        if ui.available_width() > 760.0 {
-            egui::Panel::right("internals").frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() })).resizable(false).exact_size(290.0).show(ui, |ui| {
+        if ui.available_width() > 820.0 {
+            egui::Panel::right("internals").frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() })).resizable(false).exact_size(345.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| garage::internals(ui, db, t, self.loadout));
             });
         }
 
         // ---- viewport
-        let size = ui.available_size() - egui::vec2(0.0, 92.0);
+        let size = ui.available_size() - egui::vec2(0.0, 4.0);
         let (rect, resp) = ui.allocate_exact_size(size.max(egui::vec2(200.0, 150.0)), egui::Sense::click_and_drag());
         let cam = av.cam.as_mut().unwrap();
         if resp.dragged() {
@@ -1011,12 +1029,12 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
         let key = format!(
-            "{geo_key}|{:.4}{:.4}{:.3}|{}x{}|{}{}|{}",
-            cam.yaw, cam.pitch, cam.dist, w, h,
-            av.mode == raster::ColorMode::Penetration, av.show_spaced, self.loadout.shell as f64 + stats.pen_near
+            "{geo_key}|{:.4} {:.4} {:.3}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
+            cam.yaw, cam.pitch, cam.dist, av.mode, av.layers, ss.pen, ss.caliber, ss.damage, ss.normalization
         );
         if key != av.drawn || av.frame.is_none() {
-            let frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.show_spaced);
+            let frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.layers);
+            av.share = frame.through(&av.plates, &ss).0;
             let opts = egui::TextureOptions::LINEAR;
             match &mut av.texture {
                 Some(tex) => tex.set(frame.image.clone(), opts),
@@ -1029,64 +1047,151 @@ impl App {
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
 
-        // ---- hover readout
-        let mut info = String::from("Hover a plate to see its armor.");
-        if let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) {
-            let x = ((pos.x - rect.min.x) * ppp) as usize;
-            let y = ((pos.y - rect.min.y) * ppp) as usize;
-            if let Some((p, sp, gap)) = frame.pick(x, y) {
-                let mut parts = vec![];
-                if let Some(j) = sp {
-                    let pl = &av.plates[j];
-                    let hit = &frame.hits[j];
-                    parts.push(format!(
-                        "Spaced: {} armor #{} • {:.0} mm at {:.0}° = {}",
-                        pl.part.label(), pl.armor_id, pl.thickness, hit.angle.to_degrees(),
-                        if hit.ricochet { "ricochet".to_string() } else { format!("{:.0} mm effective", hit.effective) }
-                    ));
-                }
-                if let Some(j) = p {
-                    let pl = &av.plates[j];
-                    let hit = &frame.hits[j];
-                    let spaced_hit = sp.map(|k| (&frame.hits[k], gap));
-                    let (chance, splash) = armor::shot(hit, pl.thickness, spaced_hit, &ss);
-                    let mut line = format!(
-                        "{} armor #{} • {:.0} mm at {:.0}°",
-                        pl.part.label(), pl.armor_id, pl.thickness, hit.angle.to_degrees()
-                    );
-                    if hit.ricochet && sp.is_none() {
-                        line += &format!(" • ricochet (angle past {:.0}°)", ss.ricochet.to_degrees());
-                    } else {
-                        line += &format!(" • {:.0} mm effective", hit.effective);
-                        if hit.two_cal {
-                            line += " (2-caliber rule)";
-                        }
-                        if hit.three_cal {
-                            line += " • overmatched, can't bounce";
-                        }
-                    }
-                    line += &format!(" • {:.0}% to pen", chance * 100.0);
-                    if ss.he && splash > 0.0 {
-                        line += " • HE splash does damage";
-                    }
-                    parts.push(line);
-                }
-                info = parts.join("\n");
+        // ---- how good this angle is, and what the colors mean
+        let p = ui.painter().with_clip_rect(rect);
+        let font = |s| egui::FontId::proportional(s);
+        if let Some(share) = av.share {
+            let at = rect.min + egui::vec2(12.0, 8.0);
+            p.text(at, egui::Align2::LEFT_TOP, format!("{:.0}%", share * 100.0), font(30.0), Color32::WHITE);
+            p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, "of hits go in from here", font(13.0), Color32::from_gray(190));
+        }
+        p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", font(12.0), Color32::from_gray(130));
+        armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
+
+        // ---- readout next to the mouse
+        let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) else { return };
+        let x = ((pos.x - rect.min.x) * ppp) as usize;
+        let y = ((pos.y - rect.min.y) * ppp) as usize;
+        let Some((hit_p, hit_s, gap)) = frame.pick(x, y) else { return };
+        let mut lines: Vec<(String, Color32)> = vec![];
+        let spaced = hit_s.map(|j| (&av.plates[j], &frame.hits[j]));
+        if let Some((pl, h)) = spaced {
+            let what = if h.ricochet { "bounces".to_string() } else { format!("{:.0} mm effective", h.effective) };
+            lines.push((format!("Spaced: {:.0} mm at {:.0}°, {what}", pl.thickness, h.angle.to_degrees()), Color32::from_rgb(170, 190, 230)));
+        }
+        if let Some(j) = hit_p {
+            let (pl, h) = (&av.plates[j], &frame.hits[j]);
+            let (chance, splash) = armor::shot(h, pl.thickness, spaced.map(|(_, h)| (h, gap)), &ss);
+            let bounce = h.ricochet && spaced.is_none();
+            let head = if bounce { "Bounces".to_string() } else { format!("{:.0}% to pen", chance * 100.0) };
+            let col = if chance > 0.66 { garage::GREEN } else if chance > 0.33 { garage::ORANGE } else { garage::RED };
+            lines.insert(0, (head, col));
+            let mut line = format!("{}: {:.0} mm at {:.0}°", pl.part.label(), pl.thickness, h.angle.to_degrees());
+            if !bounce {
+                line += &format!(", {:.0} mm effective", h.effective);
+            }
+            lines.push((line, Color32::WHITE));
+            if h.three_cal {
+                lines.push(("Shell is 3x the plate: can't bounce".into(), Color32::from_gray(170)));
+            } else if h.two_cal {
+                lines.push(("Shell is 2x the plate: extra normalization".into(), Color32::from_gray(170)));
+            }
+            if ss.he && splash > 0.0 {
+                lines.push(("HE splash still does damage".into(), garage::ORANGE));
             }
         }
-        ui.label(info);
-        ui.label(
-            RichText::new(match av.mode {
-                raster::ColorMode::Penetration => "green = pens • red = doesn't • magenta = ricochet • orange = HE splash • blue-grey = spaced armor in front",
-                raster::ColorMode::Thickness => "blue = thin • green • yellow • red = thickest plate on this tank",
-            })
-            .small()
-            .weak(),
+        let galleys: Vec<_> = lines
+            .into_iter()
+            .enumerate()
+            .map(|(k, (t, c))| p.layout_no_wrap(t, font(if k == 0 { 16.0 } else { 13.0 }), c))
+            .collect();
+        let size = egui::vec2(
+            galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 20.0,
+            galleys.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 14.0,
         );
+        let mut at = pos + egui::vec2(18.0, 14.0);
+        if at.x + size.x > rect.right() {
+            at.x = pos.x - size.x - 12.0;
+        }
+        if at.y + size.y > rect.bottom() {
+            at.y = pos.y - size.y - 12.0;
+        }
+        p.rect_filled(egui::Rect::from_min_size(at, size), 5.0, Color32::from_rgba_unmultiplied(14, 17, 21, 235));
+        let mut y = at.y + 7.0;
+        for g in galleys {
+            let h = g.size().y;
+            p.galley(egui::pos2(at.x + 10.0, y), g, Color32::WHITE);
+            y += h + 2.0;
+        }
+    }
+}
+
+/// The color key in the bottom left of the armor view.
+fn armor_legend(p: &egui::Painter, rect: egui::Rect, mode: raster::ColorMode, pen: f32, thickest: f32) {
+    let rgb = |c: [f32; 3]| Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+    let font = egui::FontId::proportional(12.0);
+    let grey = Color32::from_gray(200);
+    let base = rect.left_bottom() + egui::vec2(12.0, -34.0);
+    let swatches = |list: &[(Color32, &str)], mut x: f32| {
+        for (c, name) in list {
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, base.y), egui::vec2(12.0, 12.0)), 2.0, *c);
+            let r = p.text(egui::pos2(x + 17.0, base.y + 6.0), egui::Align2::LEFT_CENTER, *name, font.clone(), grey);
+            x = r.right() + 14.0;
+        }
+    };
+    const W: f32 = 300.0;
+    let bar = |color: &dyn Fn(f32) -> [f32; 3]| {
+        for k in 0..W as usize {
+            let r = egui::Rect::from_min_size(base + egui::vec2(k as f32, 0.0), egui::vec2(1.5, 12.0));
+            p.rect_filled(r, 0.0, rgb(color(k as f32 / W)));
+        }
+    };
+    let tick = |k: f32, text: String| {
+        let at = base + egui::vec2(k * W, 15.0);
+        let align = if k < 0.05 { egui::Align2::LEFT_TOP } else if k > 0.95 { egui::Align2::RIGHT_TOP } else { egui::Align2::CENTER_TOP };
+        p.text(at, align, text, font.clone(), grey);
+    };
+    match mode {
+        raster::ColorMode::Heat => {
+            p.text(base - egui::vec2(0.0, 6.0), egui::Align2::LEFT_BOTTOM, "Armor to beat at this angle", font.clone(), grey);
+            bar(&|k| raster::heat_color(k * 2.0));
+            tick(0.0, "0".into());
+            tick(0.5, format!("{pen:.0} mm = its pen"));
+            tick(1.0, format!("{:.0}+", pen * 2.0));
+            swatches(&[(rgb(raster::BOUNCE), "bounces")], base.x + W + 16.0);
+        }
+        raster::ColorMode::Thickness => {
+            p.text(base - egui::vec2(0.0, 6.0), egui::Align2::LEFT_BOTTOM, "Plate thickness", font.clone(), grey);
+            bar(&raster::heat);
+            tick(0.0, "0".into());
+            tick(1.0, format!("{thickest:.0} mm"));
+        }
+        raster::ColorMode::Penetration => swatches(
+            &[
+                (Color32::from_rgb(0, 216, 0), "pens"),
+                (Color32::from_rgb(216, 0, 0), "doesn't"),
+                (Color32::from_rgb(216, 0, 216), "bounces"),
+                (Color32::from_rgb(216, 85, 0), "HE splash"),
+                (Color32::from_rgb(158, 173, 209), "spaced armor in front"),
+            ],
+            base.x,
+        ),
     }
 }
 
 // ------------------------------------------------------------------ widgets
+
+/// One line of the tank list: flag, class, tier, name.
+fn tank_row(ui: &mut egui::Ui, icons: &mut Icons, t: &Tank, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &t.name));
+    let bg = if selected {
+        Color32::from_rgb(150, 86, 0)
+    } else if resp.hovered() {
+        Color32::from_white_alpha(12)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 4.0, bg);
+    let color = if selected { Color32::WHITE } else { filters::kind_color(t) };
+    let slot = |x: f32, w: f32| egui::Rect::from_min_size(rect.min + egui::vec2(x, 0.0), egui::vec2(w, 24.0));
+    filters::picture(ui, icons, &format!("Gfx/Lobby/flags/flag_filter_{}", t.nation), slot(4.0, 24.0), 22.0, Color32::WHITE, &nation_label(&t.nation));
+    filters::picture(ui, icons, &filters::class_icon(t.class), slot(30.0, 18.0), 15.0, color, t.class.label());
+    let font = egui::FontId::proportional(14.0);
+    ui.painter().text(slot(48.0, 28.0).center(), egui::Align2::CENTER_CENTER, roman(t.tier), font.clone(), color);
+    ui.painter().with_clip_rect(rect).text(slot(80.0, 0.0).left_center(), egui::Align2::LEFT_CENTER, &t.name, font, color);
+    resp.on_hover_text(format!("{} {} • {} • {}", nation_label(&t.nation), t.class.label(), t.type_label(), t.key))
+}
 
 fn module_combo<'a>(
     ui: &mut egui::Ui,

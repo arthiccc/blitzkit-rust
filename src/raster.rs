@@ -3,7 +3,7 @@
 
 use eframe::egui::{Color32, ColorImage};
 
-use crate::armor::{Plate, PlateHit, ShotShell, cross, dot, normalize, plate_hit, scale, shot, sub};
+use crate::armor::{Part, Plate, PlateHit, ShotShell, cross, dot, normalize, plate_hit, scale, shot, sub};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -22,12 +22,21 @@ impl Camera {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ColorMode {
     /// how likely the chosen shell is to get through
     Penetration,
+    /// armor the shell has to beat at this angle, against its penetration
+    Heat,
     /// plain thickness, thin = blue, thick = red
     Thickness,
+}
+
+/// Which layers to draw. Hidden ones still count in the math.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Layers {
+    pub primary: bool,
+    pub spaced: bool,
 }
 
 pub struct Frame {
@@ -42,6 +51,27 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Average penetration chance over the visible armor, for (whole tank, turret).
+    /// The gun is left out: its barrel would count as armor.
+    pub fn through(&self, plates: &[Plate], s: &ShotShell) -> (Option<f64>, Option<f64>) {
+        let (mut all, mut tur) = ((0.0, 0u32), (0.0, 0u32));
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let Some((Some(p), sp, gap)) = self.pick(x, y) else { continue };
+                if plates[p].part == Part::Gun {
+                    continue;
+                }
+                let (chance, _) = shot(&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)), s);
+                all = (all.0 + chance as f64, all.1 + 1);
+                if plates[p].part == Part::Turret {
+                    tur = (tur.0 + chance as f64, tur.1 + 1);
+                }
+            }
+        }
+        let avg = |(sum, n): (f64, u32)| (n > 0).then(|| sum / n as f64);
+        (avg(all), avg(tur))
+    }
+
     /// (primary plate, spaced plate in front of it, gap in meters) at a pixel
     pub fn pick(&self, x: usize, y: usize) -> Option<(Option<usize>, Option<usize>, f32)> {
         if x >= self.w || y >= self.h {
@@ -64,7 +94,7 @@ pub fn render(
     h: usize,
     s: &ShotShell,
     mode: ColorMode,
-    show_spaced: bool,
+    show: Layers,
 ) -> Frame {
     let n = w * h;
     let mut primary = vec![-1i32; n];
@@ -146,7 +176,7 @@ pub fn render(
         let p = (primary[i] >= 0).then_some(primary[i] as usize);
         let sp = (spaced[i] >= 0 && sz[i] < pz[i]).then_some(spaced[i] as usize);
         let mut c: Option<[f32; 3]> = None;
-        if let Some(p) = p {
+        if let Some(p) = p.filter(|_| show.primary) {
             let rgb = match mode {
                 ColorMode::Penetration => {
                     let gap = if sp.is_some() { pz[i] - sz[i] } else { 0.0 };
@@ -154,11 +184,15 @@ pub fn render(
                     let (chance, splash) = shot(&hits[p], plates[p].thickness, spaced_hit, s);
                     pen_color(chance, splash, &hits[p], sp.is_some(), s.ricochet)
                 }
+                ColorMode::Heat => match to_beat(&hits[p], sp.map(|j| &hits[j])) {
+                    Some(mm) => heat_color(mm / s.pen.max(1.0)),
+                    None => BOUNCE,
+                },
                 ColorMode::Thickness => heat(plates[p].thickness / max_thick),
             };
             c = Some(scale(rgb, light(p)));
         }
-        if let (Some(j), true) = (sp, show_spaced) {
+        if let (Some(j), true) = (sp, show.spaced) {
             let steel = scale([0.62, 0.68, 0.82], light(j));
             c = Some(match c {
                 Some(under) => mix(under, steel, 0.55),
@@ -172,7 +206,13 @@ pub fn render(
 
     // dark outlines where one plate meets another, so plates read as plates
     let key = |i: usize| -> i64 {
-        let id = if show_spaced && spaced[i] >= 0 && sz[i] < pz[i] { spaced[i] } else { primary[i] };
+        let id = if show.spaced && spaced[i] >= 0 && sz[i] < pz[i] {
+            spaced[i]
+        } else if show.primary {
+            primary[i]
+        } else {
+            -1
+        };
         if id < 0 { -1 } else { plates[id as usize].part as i64 * 100_000 + plates[id as usize].armor_id as i64 }
     };
     let mut outline = vec![false; n];
@@ -222,8 +262,36 @@ pub fn pen_color(chance: f32, splash: f32, hit: &PlateHit, under_spaced: bool, r
     [c[0].min(1.0) * 0.85, c[1].min(1.0) * 0.85, c[2].min(1.0) * 0.85]
 }
 
+/// Millimeters the shell has to get through, spaced plate included. None = it bounces.
+pub fn to_beat(primary: &PlateHit, spaced: Option<&PlateHit>) -> Option<f32> {
+    match spaced {
+        None if primary.ricochet => None,
+        Some(s) if s.ricochet => None,
+        s => Some(primary.effective + s.map(|s| s.effective).unwrap_or(0.0)),
+    }
+}
+
+pub const BOUNCE: [f32; 3] = [0.80, 0.20, 0.85];
+
+/// Heatmap color for armor / penetration: blue is far too thin, yellow is a
+/// coin flip, dark red is double what the shell can do.
+pub fn heat_color(ratio: f32) -> [f32; 3] {
+    const STOPS: [(f32, [f32; 3]); 6] = [
+        (0.0, [0.16, 0.34, 0.85]),
+        (0.5, [0.15, 0.70, 0.75]),
+        (0.85, [0.25, 0.78, 0.30]),
+        (1.0, [0.98, 0.88, 0.25]),
+        (1.2, [0.93, 0.33, 0.16]),
+        (2.0, [0.42, 0.04, 0.06]),
+    ];
+    let r = ratio.clamp(0.0, 2.0);
+    let k = STOPS.windows(2).position(|w| r <= w[1].0).unwrap_or(4);
+    let ((a, ca), (b, cb)) = (STOPS[k], STOPS[k + 1]);
+    mix(ca, cb, (r - a) / (b - a))
+}
+
 /// blue (thin) -> green -> yellow -> red (thick)
-fn heat(t: f32) -> [f32; 3] {
+pub fn heat(t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     let stops = [[0.20, 0.35, 0.85], [0.20, 0.75, 0.40], [0.95, 0.85, 0.25], [0.90, 0.25, 0.20]];
     let x = t * 3.0;

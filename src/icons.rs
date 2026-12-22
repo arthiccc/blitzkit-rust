@@ -58,7 +58,8 @@ impl Icons {
 
     /// Icon of an equipment, provision or consumable.
     pub fn item(&mut self, ctx: &egui::Context, icon: &str, points: f32) -> Option<TextureHandle> {
-        let path = self.sprites.get(icon)?.clone();
+        // one skill is only listed by its battle marker
+        let path = self.sprites.get(icon).or_else(|| self.sprites.get(&format!("{icon}Mark")))?.clone();
         self.sprite(ctx, &path, points)
     }
 
@@ -69,6 +70,11 @@ impl Icons {
     /// `name` is Turret, Gun, Engine or Chassis.
     pub fn module(&mut self, ctx: &egui::Context, name: &str, points: f32) -> Option<TextureHandle> {
         self.sprite(ctx, &format!("Gfx/UI/ModulesTechTree/vehicle{name}"), points)
+    }
+
+    /// Any sprite by its path under `Data`, without the extension.
+    pub fn picture(&mut self, ctx: &egui::Context, path: &str, points: f32) -> Option<TextureHandle> {
+        self.sprite(ctx, path, points)
     }
 
     fn sprite(&mut self, ctx: &egui::Context, path: &str, points: f32) -> Option<TextureHandle> {
@@ -87,11 +93,11 @@ impl Icons {
     /// Prefers the large, double-resolution version of a sprite.
     fn find(&mut self, path: &str) -> Option<Bitmap> {
         let big = path.replace("/Normal/", "/Big/").replace("/normal/", "/big/");
-        let big = match big.strip_suffix("_s") {
-            Some(b) if big != path => format!("{b}_m"),
-            _ => big,
-        };
-        for p in [format!("{big}@2x"), format!("{path}@2x"), big, path.to_string()] {
+        // "_s" and "_xs" sprites often have a sharper "_m" twin, in the same or the big folder
+        let stem = path.strip_suffix("_xs").or(path.strip_suffix("_s")).map(|b| format!("{b}_m"));
+        let mut names: Vec<String> = stem.iter().flat_map(|m| [m.replace("/small/", "/big/").replace("/normal/", "/big/").replace("/Normal/", "/Big/"), m.clone()]).collect();
+        names.extend([big, path.to_string()]);
+        for p in names.iter().map(|n| format!("{n}@2x")).chain(names.iter().cloned()) {
             if let Some(b) = self.load(&p) {
                 return Some(b);
             }
