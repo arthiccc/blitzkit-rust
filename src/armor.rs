@@ -11,7 +11,9 @@ use crate::dvpl;
 pub enum Part {
     Hull,
     Turret,
+    /// the mantlet
     Gun,
+    Barrel,
 }
 
 impl Part {
@@ -20,6 +22,7 @@ impl Part {
             Part::Hull => "Hull",
             Part::Turret => "Turret",
             Part::Gun => "Gun",
+            Part::Barrel => "Barrel",
         }
     }
 }
@@ -29,6 +32,35 @@ impl Part {
 pub struct RawModel {
     /// (lowercased node name, triangles with their armor id)
     pub nodes: Vec<(String, Vec<([[f32; 3]; 3], i32)>)>,
+    /// (gun_01, its triangles), already in place. The collision file stops at the
+    /// mantlet, so barrels come from the drawn model. The game's own box around
+    /// each gun ends at the tip of this same piece.
+    pub barrels: Vec<(String, Vec<[[f32; 3]; 3]>)>,
+}
+
+/// The barrels of the drawn model, without mantlets and decorations.
+fn load_barrels(install: &Path, t: &Tank) -> Result<Vec<(String, Vec<[[f32; 3]; 3]>)>, String> {
+    let tanks = install.join("Data").join("3d");
+    let info = tanks.join("Tanks").join("Parameters").join(&t.nation).join(format!("{}.yaml.dvpl", t.key));
+    let info = dvpl::read_string(&info)?;
+    let line = info.lines().find_map(|l| l.trim().strip_prefix("blitzModelPath:")).ok_or("no model path")?;
+    let path = line.trim().trim_matches('"');
+    let file = |ext: &str| {
+        let p = path.replace(".sc2", ext).split('/').fold(tanks.clone(), |p, part| p.join(part));
+        dvpl::read(&p)
+    };
+    let sc2 = dava::read_sc2(&file(".sc2.dvpl")?)?;
+    let scg = dava::read_scg(&file(".scg.dvpl")?)?;
+    let mut out = vec![];
+    for node in dava::mesh_nodes(&sc2) {
+        let name = node.name.to_lowercase();
+        let number = name.strip_prefix("gun_").is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()));
+        let Some(pg) = scg.get(&node.datasource).filter(|_| number) else { continue };
+        let at = |i: u32| pg.positions.get(i as usize).map(|p| [p[0], p[2], -p[1]]);
+        let tris = pg.indices.chunks_exact(3).filter_map(|c| Some([at(c[0])?, at(c[1])?, at(c[2])?])).collect();
+        out.push((name, tris));
+    }
+    Ok(out)
 }
 
 pub fn collision_paths(install: &Path, t: &Tank) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -60,7 +92,7 @@ pub fn load_raw(install: &Path, t: &Tank) -> Result<RawModel, String> {
     if nodes.is_empty() {
         return Err("the collision file has no meshes".into());
     }
-    Ok(RawModel { nodes })
+    Ok(RawModel { nodes, barrels: load_barrels(install, t).unwrap_or_default() })
 }
 
 #[derive(Clone, Copy)]
@@ -84,10 +116,26 @@ pub fn tilt_gun(plates: &mut [Plate], pivot: [f32; 3], up: f32) {
     let (s, c) = up.sin_cos();
     // the tank faces -Z, so turning -Z towards +Y lifts the barrel
     let turn = |v: [f32; 3]| [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
-    for p in plates.iter_mut().filter(|p| p.part == Part::Gun) {
+    for p in plates.iter_mut().filter(|p| matches!(p.part, Part::Gun | Part::Barrel)) {
         p.v = p.v.map(|v| add(turn(sub(v, pivot)), pivot));
         p.normal = turn(p.normal);
     }
+}
+
+/// Turns the turret with its gun, or just the gun when `gun_only`, by `yaw`
+/// radians to the tank's left.
+pub fn turn_turret(plates: &mut [Plate], pivot: [f32; 3], yaw: f32, gun_only: bool) {
+    let (s, c) = yaw.sin_cos();
+    let turn = |v: [f32; 3]| [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s];
+    for p in plates.iter_mut().filter(|p| matches!(p.part, Part::Gun | Part::Barrel) || (p.part == Part::Turret && !gun_only)) {
+        p.v = p.v.map(|v| add(turn(sub(v, pivot)), pivot));
+        p.normal = turn(p.normal);
+    }
+}
+
+/// The point the turret turns around.
+pub fn turret_pivot(t: &Tank, l: Loadout) -> Option<[f32; 3]> {
+    Some(add(t.chassis.get(l.chassis)?.hull_position, t.turret_position))
 }
 
 /// The plates for one module setup, placed where the game puts them.
@@ -130,13 +178,24 @@ pub fn assemble(raw: &RawModel, t: &Tank, l: Loadout, thickness_f: f32) -> Vec<P
             });
         }
     }
+    for v in raw.barrels.iter().filter(|b| b.0 == gun_name).flat_map(|b| &b.1) {
+        out.push(Plate {
+            normal: normalize(cross(sub(v[1], v[0]), sub(v[2], v[0]))),
+            v: *v,
+            part: Part::Barrel,
+            armor_id: 0,
+            // Enhanced Armor doesn't count here, the game files turn it off for guns
+            thickness: gun.barrel as f32,
+            spaced: false,
+        });
+    }
     out
 }
 
 // ---------------------------------------------------------------- shot math
 
 /// Shell numbers the penetration math needs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct ShotShell {
     pub pen: f32,
     pub caliber: f32,
@@ -221,6 +280,34 @@ pub fn shot(primary: &PlateHit, primary_thickness: f32, spaced: Option<(&PlateHi
     (chance, splash)
 }
 
+/// `shot`, but through the gun barrel first: (its armor, meters to what's behind).
+/// The barrel takes its armor off the shell once and the shell flies on.
+pub fn shot_past_barrel(
+    primary: &PlateHit,
+    primary_thickness: f32,
+    spaced: Option<(&PlateHit, f32)>,
+    barrel: Option<(f32, f32)>,
+    s: &ShotShell,
+) -> (f32, f32) {
+    let Some((mm, gap)) = barrel else { return shot(primary, primary_thickness, spaced, s) };
+    if s.he {
+        // it goes off on the barrel
+        let behind = primary.effective + spaced.map(|(h, _)| h.effective).unwrap_or(0.0);
+        let dmg = 0.5 * s.damage * (1.0 - gap / s.explosion_radius.max(0.01)) - 1.1 * behind;
+        return (0.0, if dmg >= 0.0 { 1.0 } else { 0.0 });
+    }
+    let mut left = s.pen - mm;
+    if s.explosive {
+        left *= 1.0 - 0.5 * gap;
+    }
+    if left <= 1.0 {
+        return (0.0, 0.0);
+    }
+    // a shell that already went through something can't bounce anymore
+    let nothing = PlateHit::default();
+    shot(primary, primary_thickness, spaced.or(Some((&nothing, 0.0))), &ShotShell { pen: left, ..*s })
+}
+
 // ---------------------------------------------------------------- small vector math
 
 pub fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -260,6 +347,47 @@ mod tests {
         tilt_gun(&mut p, [0.0, 2.0, 0.0], -10f32.to_radians());
         // a 4 m barrel lowered 10 degrees: the muzzle drops 0.69 m and stays in front
         assert!((p[0].v[0][1] - 1.305).abs() < 0.01 && p[0].v[0][2] < -3.9);
+    }
+
+    #[test]
+    fn barrel_takes_its_armor_once() {
+        let s = ShotShell { pen: 250.0, caliber: 120.0, normalization: 0.0, ricochet: 1.22, explosive: false, he: false, damage: 400.0, explosion_radius: 0.0 };
+        let plate = |mm: f32| plate_hit(mm, 0.0, &s);
+        // 60 mm of barrel: a 200 mm plate behind it holds, a 150 mm one doesn't
+        assert_eq!(shot(&plate(200.0), 200.0, None, &s).0, 1.0);
+        assert_eq!(shot_past_barrel(&plate(200.0), 200.0, None, Some((60.0, 2.0)), &s).0, 0.0);
+        assert_eq!(shot_past_barrel(&plate(150.0), 150.0, None, Some((60.0, 2.0)), &s).0, 1.0);
+        // HEAT also loses half its penetration per meter behind it
+        let heat = ShotShell { explosive: true, ..s };
+        assert_eq!(shot_past_barrel(&plate(50.0), 50.0, None, Some((20.0, 1.9)), &heat).0, 0.0);
+        let he = ShotShell { explosive: true, he: true, explosion_radius: 1.5, ..s };
+        assert_eq!(shot_past_barrel(&plate(20.0), 20.0, None, Some((60.0, 2.0)), &he), (0.0, 0.0));
+    }
+
+    #[test]
+    fn barrels_end_where_the_game_says() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let (db, p) = (crate::data::load(Path::new(&p)).unwrap(), std::path::PathBuf::from(&p));
+        for t in &db.tanks {
+            let Ok(raw) = load_raw(&p, t) else { continue };
+            if raw.barrels.is_empty() {
+                continue;
+            }
+            let l = t.top_loadout();
+            let gun = &t.turrets[l.turret].guns[l.gun];
+            let z = |part| {
+                let plates = assemble(&raw, t, l, 1.0);
+                plates.iter().filter(|p| p.part == part).flat_map(|p| p.v).map(|v| v[2]).fold(f32::MAX, f32::min)
+            };
+            let pivot = gun_pivot(t, l).unwrap();
+            // the box in the tank's parameter file, measured from the gun's pivot
+            let info = dvpl::read_string(&p.join(format!("Data/3d/Tanks/Parameters/{}/{}.yaml.dvpl", t.nation, t.key))).unwrap();
+            let part = info.split("\ncollision:").nth(1).unwrap().split(&format!("gun_{:02}:", gun.model_id)).nth(1).unwrap();
+            let max = part.split("max: [").nth(1).unwrap().split(']').next().unwrap();
+            let tip: f32 = max.split(',').nth(1).unwrap().trim().parse().unwrap();
+            println!("{}: barrel {} mm, tip {:.2} m, game's box {tip:.2} m, mantlet ends {:.2} m", t.name, gun.barrel, pivot[2] - z(Part::Barrel), pivot[2] - z(Part::Gun));
+            assert!((pivot[2] - z(Part::Barrel) - tip).abs() < 0.05, "{}", t.name);
+        }
     }
 
     /// BLITZ_PATH=... cargo test armor -- --nocapture

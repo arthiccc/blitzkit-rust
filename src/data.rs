@@ -174,6 +174,8 @@ pub struct Gun {
     pub tags: Vec<String>,
     pub shells: Vec<Shell>,
     pub armor: ArmorMap,
+    /// armor of the barrel itself, taken off a shell once whatever the angle
+    pub barrel: f64,
     pub hp: f64,
     /// how far the gun turns side to side, in degrees (360 = all the way round)
     pub yaw: f64,
@@ -974,6 +976,7 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         tags: mtext(v, s, "tags").unwrap_or("").split_whitespace().map(String::from).collect(),
         shells,
         armor: parse_armor(mchild(v, s, "armor")),
+        barrel: mchild(v, s, "armor").and_then(|a| child(a, "gun")).and_then(|g| nums(text(g)).first().copied()).unwrap_or(0.0),
         hp: mnum(v, s, "maxHealth").unwrap_or(0.0),
         yaw: mtext(v, s, "turretYawLimits").map(nums).filter(|y| y.len() == 2).map(|y| y[1] - y[0]).unwrap_or(360.0),
         model_id: model_number(mchild(v, s, "models")),

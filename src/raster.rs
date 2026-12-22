@@ -3,7 +3,7 @@
 
 use eframe::egui::{Color32, ColorImage};
 
-use crate::armor::{Part, Plate, PlateHit, ShotShell, cross, dot, normalize, plate_hit, scale, shot, sub};
+use crate::armor::{Part, Plate, PlateHit, ShotShell, cross, dot, normalize, plate_hit, scale, shot_past_barrel, sub};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -48,6 +48,23 @@ pub struct Frame {
     pub pz: Vec<f32>,
     pub sz: Vec<f32>,
     pub hits: Vec<PlateHit>,
+    /// distance to the barrel, infinite where it isn't
+    pub bz: Vec<f32>,
+    /// its armor
+    barrel: f32,
+}
+
+/// What the gun barrel does for the tank from one view.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Block {
+    /// share of the visible armor behind the barrel
+    pub covers: f64,
+    /// of the shots that would go in without it and hit it first, how many it stops
+    pub stops: f64,
+    /// shots it stops, out of all shots at the visible armor
+    pub saved: f64,
+    /// where the shots it stops were headed: upper hull, lower hull, turret
+    pub saves: [f64; 3],
 }
 
 impl Frame {
@@ -61,7 +78,7 @@ impl Frame {
                 if plates[p].part == Part::Gun {
                     continue;
                 }
-                let (chance, _) = shot(&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)), s);
+                let (chance, _) = shot_past_barrel(&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)), self.barrel_at(x, y), s);
                 all = (all.0 + chance as f64, all.1 + 1);
                 if plates[p].part == Part::Turret {
                     tur = (tur.0 + chance as f64, tur.1 + 1);
@@ -70,6 +87,38 @@ impl Frame {
         }
         let avg = |(sum, n): (f64, u32)| (n > 0).then(|| sum / n as f64);
         (avg(all), avg(tur))
+    }
+
+    /// (barrel armor, meters to what's behind it) when the barrel is in front at a pixel
+    pub fn barrel_at(&self, x: usize, y: usize) -> Option<(f32, f32)> {
+        let i = y * self.w + x;
+        let (b, next) = (self.bz[i], self.pz[i].min(self.sz[i]));
+        (b.is_finite() && b <= next).then(|| (self.barrel, if next.is_finite() { next - b } else { 0.0 }))
+    }
+
+    pub fn block(&self, plates: &[Plate], s: &ShotShell) -> Block {
+        let (mut all, mut covered, mut would, mut stopped) = (0u32, 0u32, 0.0, 0.0);
+        let mut saves = [0.0; 3];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let Some((Some(p), sp, gap)) = self.pick(x, y) else { continue };
+                all += 1;
+                let Some(b) = self.barrel_at(x, y) else { continue };
+                covered += 1;
+                let (h, t, sp) = (&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)));
+                let (without, _) = shot_past_barrel(h, t, sp, None, s);
+                let (with, _) = shot_past_barrel(h, t, sp, Some(b), s);
+                would += without as f64;
+                let saved = (without - with).max(0.0) as f64;
+                stopped += saved;
+                // plates are one-sided enough here: what faces the enemy and leans down is the lower plate
+                let n = plates[p].normal;
+                let down = if n[2] > 0.0 { n[1] > 0.0 } else { n[1] < 0.0 };
+                saves[if plates[p].part != Part::Hull { 2 } else { down as usize }] += saved;
+            }
+        }
+        let part = |v: f64, of: f64| if of > 0.0 { v / of } else { 0.0 };
+        Block { covers: part(covered as f64, all as f64), stops: part(stopped, would), saved: part(stopped, all as f64), saves: saves.map(|v| part(v, stopped)) }
     }
 
     /// (primary plate, spaced plate in front of it, gap in meters) at a pixel
@@ -101,6 +150,8 @@ pub fn render(
     let mut spaced = vec![-1i32; n];
     let mut pinv = vec![0f32; n]; // 1/z, bigger is closer
     let mut sinv = vec![0f32; n];
+    let mut barrel = vec![-1i32; n];
+    let mut binv = vec![0f32; n];
 
     let eye = cam.eye();
     let fwd = normalize(sub(cam.target, eye));
@@ -146,7 +197,11 @@ pub fn render(
         if maxx < 0 || maxy < 0 {
             continue;
         }
-        let (buf, zbuf) = if p.spaced { (&mut spaced, &mut sinv) } else { (&mut primary, &mut pinv) };
+        let (buf, zbuf) = match (p.part, p.spaced) {
+            (Part::Barrel, _) => (&mut barrel, &mut binv),
+            (_, true) => (&mut spaced, &mut sinv),
+            _ => (&mut primary, &mut pinv),
+        };
         for y in miny..=maxy as usize {
             for x in minx..=maxx as usize {
                 let pt = [x as f32 + 0.5, y as f32 + 0.5, 0.0];
@@ -169,6 +224,8 @@ pub fn render(
     let pz: Vec<f32> = pinv.iter().map(|v| if *v > 0.0 { 1.0 / v } else { f32::INFINITY }).collect();
     let sz: Vec<f32> = sinv.iter().map(|v| if *v > 0.0 { 1.0 / v } else { f32::INFINITY }).collect();
 
+    let bz: Vec<f32> = binv.iter().map(|v| if *v > 0.0 { 1.0 / v } else { f32::INFINITY }).collect();
+    let barrel_mm = plates.iter().find(|p| p.part == Part::Barrel).map(|p| p.thickness).unwrap_or(0.0);
     let max_thick = plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(1.0, f32::max);
     let light = |id: usize| -> f32 { 0.55 + 0.45 * hits[id].angle.cos() };
     let mut pixels = vec![Color32::from_rgb(22, 25, 30); n];
@@ -176,15 +233,17 @@ pub fn render(
         let p = (primary[i] >= 0).then_some(primary[i] as usize);
         let sp = (spaced[i] >= 0 && sz[i] < pz[i]).then_some(spaced[i] as usize);
         let mut c: Option<[f32; 3]> = None;
+        let next = pz[i].min(sz[i]);
+        let past = (bz[i].is_finite() && bz[i] <= next).then(|| (barrel_mm, if next.is_finite() { next - bz[i] } else { 0.0 }));
         if let Some(p) = p.filter(|_| show.primary) {
             let rgb = match mode {
                 ColorMode::Penetration => {
                     let gap = if sp.is_some() { pz[i] - sz[i] } else { 0.0 };
                     let spaced_hit = sp.map(|j| (&hits[j], gap));
-                    let (chance, splash) = shot(&hits[p], plates[p].thickness, spaced_hit, s);
-                    pen_color(chance, splash, &hits[p], sp.is_some(), s.ricochet)
+                    let (chance, splash) = shot_past_barrel(&hits[p], plates[p].thickness, spaced_hit, past, s);
+                    pen_color(chance, splash, &hits[p], sp.is_some() || past.is_some(), s.ricochet)
                 }
-                ColorMode::Heat => match to_beat(&hits[p], sp.map(|j| &hits[j])) {
+                ColorMode::Heat => match to_beat(&hits[p], sp.map(|j| &hits[j]), past.map(|b| b.0)) {
                     Some(mm) => heat_color(mm / s.pen.max(1.0)),
                     None => BOUNCE,
                 },
@@ -199,6 +258,14 @@ pub fn render(
                 None => steel,
             });
         }
+        // the barrel is see-through, tinted like brass, so the result behind it shows
+        if past.is_some() {
+            let brass = scale([0.95, 0.80, 0.45], 0.45 + 0.55 * hits[barrel[i] as usize].angle.cos());
+            c = Some(match c {
+                Some(under) => mix(under, brass, 0.38),
+                None => brass,
+            });
+        }
         if let Some(c) = c {
             pixels[i] = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
         }
@@ -206,7 +273,9 @@ pub fn render(
 
     // dark outlines where one plate meets another, so plates read as plates
     let key = |i: usize| -> i64 {
-        let id = if show.spaced && spaced[i] >= 0 && sz[i] < pz[i] {
+        let id = if bz[i].is_finite() && bz[i] <= pz[i].min(sz[i]) {
+            barrel[i]
+        } else if show.spaced && spaced[i] >= 0 && sz[i] < pz[i] {
             spaced[i]
         } else if show.primary {
             primary[i]
@@ -232,7 +301,7 @@ pub fn render(
         }
     }
 
-    Frame { w, h, image: ColorImage::new([w, h], pixels), primary, spaced, pz, sz, hits }
+    Frame { w, h, image: ColorImage::new([w, h], pixels), primary, spaced, pz, sz, hits, bz, barrel: barrel_mm }
 }
 
 fn edge(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
@@ -263,8 +332,9 @@ pub fn pen_color(chance: f32, splash: f32, hit: &PlateHit, under_spaced: bool, r
 }
 
 /// Millimeters the shell has to get through, spaced plate included. None = it bounces.
-pub fn to_beat(primary: &PlateHit, spaced: Option<&PlateHit>) -> Option<f32> {
+pub fn to_beat(primary: &PlateHit, spaced: Option<&PlateHit>, barrel: Option<f32>) -> Option<f32> {
     match spaced {
+        s if barrel.is_some() => Some(primary.effective + s.map(|s| s.effective).unwrap_or(0.0) + barrel.unwrap_or(0.0)),
         None if primary.ricochet => None,
         Some(s) if s.ricochet => None,
         s => Some(primary.effective + s.map(|s| s.effective).unwrap_or(0.0)),

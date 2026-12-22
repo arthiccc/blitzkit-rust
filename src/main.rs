@@ -123,6 +123,8 @@ enum Pose {
     HullDown,
     /// nose to nose, gun all the way up
     FaceHug,
+    /// gun and turret moved by hand, to put the barrel in front of a weak spot
+    GunBlock,
 }
 
 struct ArmorView {
@@ -134,6 +136,13 @@ struct ArmorView {
     mode: raster::ColorMode,
     layers: raster::Layers,
     show_gun: bool,
+    show_barrel: bool,
+    /// gun up and turret turn in degrees, for `Pose::GunBlock`
+    aim: (f32, f32),
+    /// best gun block, and what it was worked out for
+    block: Option<(String, Option<guide::GunBlock>)>,
+    /// what the barrel does in the current frame
+    barrel: raster::Block,
     shooter: Shooter,
     premium: bool,
     /// share of hits that go in from the current camera
@@ -186,6 +195,10 @@ impl App {
                 mode: raster::ColorMode::Heat,
                 layers: raster::Layers { primary: true, spaced: true },
                 show_gun: true,
+                show_barrel: true,
+                aim: (0.0, 0.0),
+                block: None,
+                barrel: raster::Block::default(),
                 shooter: Shooter::Own,
                 premium: false,
                 share: None,
@@ -950,7 +963,8 @@ impl App {
             ui.weak("Show");
             ui.toggle_value(&mut av.layers.primary, "Primary armor");
             ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
-            ui.toggle_value(&mut av.show_gun, "Gun and mantlet");
+            ui.toggle_value(&mut av.show_gun, "Mantlet");
+            ui.toggle_value(&mut av.show_barrel, "Barrel").on_hover_text("The barrel's real hitbox. Off = as if shells passed right through it.");
             ui.separator();
             // the tank faces -Z, so "front" puts the camera at yaw 180
             for (label, yaw, pitch) in [("Front", 180.0f32, 0.05f32), ("Side", 90.0, 0.05), ("Rear", 0.0, 0.05), ("Top", 180.0, 1.45), ("3/4", 215.0, 0.35)] {
@@ -965,6 +979,7 @@ impl App {
             for (p, label, tip) in [
                 (Pose::HullDown, "Hull down", "On a ridge, gun all the way down, as the enemy sees you. Counts turret hits only."),
                 (Pose::FaceHug, "Face hug", "Nose to nose, gun all the way up"),
+                (Pose::GunBlock, "Gun block", "Move the gun and turret and see what the barrel stops"),
             ] {
                 if ui.selectable_label(av.pose == p, label).on_hover_text(tip).clicked() {
                     new_pose = Some(if av.pose == p { Pose::None } else { p });
@@ -982,17 +997,58 @@ impl App {
 
         // ---- geometry for this setup
         let pivot = armor::gun_pivot(t, self.loadout).unwrap_or([0.0, 2.0, 0.0]);
+        // ---- gun block: the best position first, then sliders to try your own
+        if av.pose == Pose::GunBlock {
+            let l = self.loadout;
+            let key = format!("{i} {l:?} {} {ss:?}", m.armor_f);
+            if av.block.as_ref().is_none_or(|b| b.0 != key) {
+                let b = guide::gun_block(raw, t, l, &ss, m.armor_f as f32);
+                av.block = Some((key, b));
+            }
+            let best = av.block.as_ref().and_then(|b| b.1);
+            if new_pose == Some(Pose::GunBlock) {
+                av.show_barrel = true;
+                av.aim = best.map(|b| (b.up, b.turn)).unwrap_or_default();
+            }
+            ui.horizontal_wrapped(|ui| {
+                let Some(b) = best else {
+                    ui.weak("No barrel model for this gun in the game files.");
+                    return;
+                };
+                ui.add(egui::Slider::new(&mut av.aim.0, -stats.depression as f32..=stats.elevation as f32).fixed_decimals(0).suffix("°").text("gun up"));
+                let side = if b.gun_only { t.turrets[l.turret].guns[l.gun].yaw as f32 / 2.0 } else { 60.0 };
+                ui.add(egui::Slider::new(&mut av.aim.1, -side..=side).fixed_decimals(0).suffix("°").text(if b.gun_only { "gun left" } else { "turret left" }));
+                if ui.button("★ Best").on_hover_text("Where the barrel stops the most of these shells, with a level enemy straight ahead").clicked() {
+                    av.aim = (b.up, b.turn);
+                }
+                if ui.button("Straight").on_hover_text("Gun level, pointing at the enemy").clicked() {
+                    av.aim = (0.0, 0.0);
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new(if b.works() {
+                    let saves = b.saves().map(|w| format!(", mostly on the {w}")).unwrap_or_default();
+                    format!("Best: {}. Stops {:.0}% of these shells{saves}.", b.pose(stats.depression, stats.elevation), b.what.stops * 100.0)
+                } else {
+                    "The barrel is too thin to stop this shell anywhere useful.".into()
+                }).color(garage::ORANGE));
+            });
+        }
+        let turn = if av.pose == Pose::GunBlock { av.aim.1 } else { 0.0 };
         let gun_up = match av.pose {
             Pose::None => 0.0,
+            Pose::GunBlock => av.aim.0.to_radians(),
             Pose::HullDown => -stats.depression.to_radians() as f32,
             Pose::FaceHug => stats.elevation.to_radians() as f32,
         };
-        let geo_key = format!("{i}:{}:{}:{}:{}:{}:{gun_up}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun);
+        let geo_key = format!("{i}:{}:{}:{}:{}:{}:{}:{gun_up}:{turn}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun, av.show_barrel);
         if !av.drawn.starts_with(&format!("{geo_key}|")) {
             av.plates = armor::assemble(raw, t, self.loadout, m.armor_f as f32);
-            armor::tilt_gun(&mut av.plates, pivot, gun_up);
+            guide::aim(&mut av.plates, t, self.loadout, gun_up.to_degrees(), turn);
             if !av.show_gun {
                 av.plates.retain(|p| p.part != armor::Part::Gun);
+            }
+            if !av.show_barrel {
+                av.plates.retain(|p| p.part != armor::Part::Barrel);
             }
         }
         if av.plates.is_empty() {
@@ -1003,7 +1059,7 @@ impl App {
         let recenter = new_pose == Some(Pose::None);
         if av.cam_for != Some(i) || av.cam.is_none() || recenter {
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for p in &av.plates {
+            for p in av.plates.iter().filter(|p| p.part != armor::Part::Barrel) {
                 for v in p.v {
                     for k in 0..3 {
                         lo[k] = lo[k].min(v[k]);
@@ -1025,6 +1081,10 @@ impl App {
             Some(Pose::HullDown) => {
                 // along the lowered barrel, so slightly from below
                 av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: gun_up, dist: 11.0, target: pivot, fov: 0.6 });
+            }
+            Some(Pose::GunBlock) => {
+                // what a level enemy in front sees, far enough that the barrel isn't blown up
+                av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: 0.02, dist: 40.0, target: [0.0, pivot[1] * 0.68, 0.0], fov: 0.105 });
             }
             Some(Pose::FaceHug) => {
                 // level with the gun, a bit over 2 m off the nose
@@ -1073,6 +1133,7 @@ impl App {
         if key != av.drawn || av.frame.is_none() {
             let frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.layers);
             let (all, turret) = frame.through(&av.plates, &ss);
+            av.barrel = frame.block(&av.plates, &ss);
             av.share = if av.pose == Pose::HullDown { turret } else { all };
             let opts = egui::TextureOptions::LINEAR;
             match &mut av.texture {
@@ -1093,6 +1154,24 @@ impl App {
             let at = rect.min + egui::vec2(12.0, 8.0);
             p.text(at, egui::Align2::LEFT_TOP, format!("{:.0}%", share * 100.0), font(30.0), Color32::WHITE);
             p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, if av.pose == Pose::HullDown { "of hits on the turret go in" } else { "of hits go in from here" }, font(13.0), Color32::from_gray(190));
+            let mm = t.turrets[self.loadout.turret].guns[self.loadout.gun].barrel;
+            if av.show_barrel && av.barrel.covers > 0.0 {
+                let mut lines = vec![format!("The barrel is {:.0}% of what they see", av.barrel.covers * 100.0)];
+                lines.push(if av.barrel.stops > 0.005 {
+                    format!("and stops {:.0}% of shots that would go in there", av.barrel.stops * 100.0)
+                } else {
+                    "but nothing would go in there, or it still does".into()
+                });
+                lines.push(match (ss.he, ss.explosive) {
+                    (true, _) => "HE goes off on it".into(),
+                    (_, true) => format!("-{mm:.0} mm pen, then HEAT loses half per meter"),
+                    _ => format!("-{mm:.0} mm pen, then the shell flies on"),
+                });
+                for (k, line) in lines.into_iter().enumerate() {
+                    let c = if k == 1 { Color32::from_rgb(236, 206, 130) } else { Color32::from_gray(190) };
+                    p.text(at + egui::vec2(0.0, 60.0 + 17.0 * k as f32), egui::Align2::LEFT_TOP, line, font(13.0), c);
+                }
+            }
         }
         p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", font(12.0), Color32::from_gray(130));
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
@@ -1101,8 +1180,24 @@ impl App {
         let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) else { return };
         let x = ((pos.x - rect.min.x) * ppp) as usize;
         let y = ((pos.y - rect.min.y) * ppp) as usize;
-        let Some((hit_p, hit_s, gap)) = frame.pick(x, y) else { return };
+        if x >= frame.w || y >= frame.h {
+            return;
+        }
+        let barrel = frame.barrel_at(x, y);
+        let (hit_p, hit_s, gap) = match frame.pick(x, y) {
+            Some(hit) => hit,
+            None if barrel.is_some() => (None, None, 0.0),
+            None => return,
+        };
         let mut lines: Vec<(String, Color32)> = vec![];
+        if let Some((mm, _)) = barrel {
+            let what = if ss.he { "HE goes off here".to_string() } else { format!("-{mm:.0} mm pen, flies on") };
+            lines.push((format!("Barrel: {what}"), Color32::from_rgb(236, 206, 130)));
+            if hit_p.is_none() {
+                lines.insert(0, ("Only the barrel".into(), garage::GREEN));
+                lines.push(("Nothing behind it here, no damage".into(), Color32::from_gray(170)));
+            }
+        }
         let spaced = hit_s.map(|j| (&av.plates[j], &frame.hits[j]));
         if let Some((pl, h)) = spaced {
             let what = if h.ricochet { "bounces".to_string() } else { format!("{:.0} mm effective", h.effective) };
@@ -1110,8 +1205,8 @@ impl App {
         }
         if let Some(j) = hit_p {
             let (pl, h) = (&av.plates[j], &frame.hits[j]);
-            let (chance, splash) = armor::shot(h, pl.thickness, spaced.map(|(_, h)| (h, gap)), &ss);
-            let bounce = h.ricochet && spaced.is_none();
+            let (chance, splash) = armor::shot_past_barrel(h, pl.thickness, spaced.map(|(_, h)| (h, gap)), barrel, &ss);
+            let bounce = h.ricochet && spaced.is_none() && barrel.is_none();
             let head = if bounce { "Bounces".to_string() } else { format!("{:.0}% to pen", chance * 100.0) };
             let col = if chance > 0.66 { garage::GREEN } else if chance > 0.33 { garage::ORANGE } else { garage::RED };
             lines.insert(0, (head, col));

@@ -47,6 +47,96 @@ pub struct Front {
     pub armor_gain: f64,
     /// best hull angle in degrees and the share there
     pub best_angle: (u32, f64),
+    pub block: Option<GunBlock>,
+}
+
+/// The gun position where the barrel protects the tank best, against an enemy
+/// straight ahead and level.
+#[derive(Clone, Copy, Debug)]
+pub struct GunBlock {
+    /// gun up (+) or down (-), degrees
+    pub up: f32,
+    /// turret, or just the gun on tanks without one, to the left (+) or right (-)
+    pub turn: f32,
+    pub gun_only: bool,
+    pub barrel_mm: f64,
+    /// share of shots going in with the gun straight at the enemy, and here
+    pub before: f64,
+    pub after: f64,
+    pub what: raster::Block,
+}
+
+impl GunBlock {
+    /// Whether it's worth doing against this shell.
+    pub fn works(&self) -> bool {
+        self.what.stops >= 0.4 && self.what.saved >= 0.005
+    }
+
+    /// "gun all the way down, turret 20° to the side"
+    pub fn pose(&self, depression: f64, elevation: f64) -> String {
+        let up = self.up as f64;
+        let gun = if up == 0.0 {
+            "gun level".into()
+        } else {
+            let limit = if up > 0.0 { elevation } else { depression };
+            let way = if up > 0.0 { "up" } else { "down" };
+            if (up.abs() - limit).abs() < 0.3 { format!("gun all the way {way}") } else { format!("gun {:.0}° {way}", up.abs()) }
+        };
+        if self.turn == 0.0 {
+            return gun;
+        }
+        let side = if self.turn > 0.0 { "left" } else { "right" };
+        format!("{gun}, {} {:.0}° to the {side}", if self.gun_only { "swung" } else { "turret" }, self.turn.abs())
+    }
+
+    /// What the shots it stops were going to hit.
+    pub fn saves(&self) -> Option<&'static str> {
+        let k = (0..3).max_by(|a, b| self.what.saves[*a].total_cmp(&self.what.saves[*b]))?;
+        (self.what.saves[k] > 0.5).then_some(["upper hull", "lower hull", "turret"][k])
+    }
+}
+
+/// Moves the gun and turret of assembled plates.
+pub fn aim(plates: &mut [armor::Plate], t: &Tank, l: Loadout, up: f32, turn: f32) {
+    let (Some(gun), Some(ring)) = (armor::gun_pivot(t, l), armor::turret_pivot(t, l)) else { return };
+    armor::tilt_gun(plates, gun, up.to_radians());
+    let fixed = gun_only(t, l);
+    armor::turn_turret(plates, if fixed { gun } else { ring }, turn.to_radians(), fixed);
+}
+
+pub fn gun_only(t: &Tank, l: Loadout) -> bool {
+    t.turrets.get(l.turret).and_then(|x| x.guns.get(l.gun)).is_some_and(|g| g.yaw < 359.0)
+}
+
+/// Tries gun and turret positions and keeps the one where the barrel stops the
+/// most shots, as long as the pose doesn't open up the tank elsewhere.
+pub fn gun_block(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell, armor_f: f32) -> Option<GunBlock> {
+    let gun = t.turrets.get(l.turret)?.guns.get(l.gun)?;
+    let plain = armor::assemble(raw, t, l, armor_f);
+    if gun.barrel <= 0.0 || !plain.iter().any(|p| p.part == Part::Barrel) {
+        return None;
+    }
+    let (down, up) = (gun.depression as f32, gun.elevation as f32);
+    let side = (gun.yaw as f32 / 2.0).min(30.0);
+    let try_at = |up: f32, turn: f32| {
+        let mut p = plain.clone();
+        aim(&mut p, t, l, up, turn);
+        let f = front_frame(&p, 0.0, s, 150);
+        (f.through(&p, s).0.unwrap_or(1.0), f.block(&p, s))
+    };
+    let (before, what) = try_at(0.0, 0.0);
+    let mut best = GunBlock { up: 0.0, turn: 0.0, gun_only: gun_only(t, l), barrel_mm: gun.barrel, before, after: before, what };
+    for u in [0.0, -down, -down / 2.0, up / 2.0, up] {
+        for k in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0] {
+            let turn = side * k / 3.0;
+            let (after, what) = try_at(u, turn);
+            // a small gain isn't worth a stranger position
+            if what.saved > best.what.saved * 1.1 + 0.001 && after < before + 0.01 {
+                best = GunBlock { up: u, turn, after, what, ..best };
+            }
+        }
+    }
+    Some(best)
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -60,8 +150,14 @@ fn solid(s: &Shell) -> bool {
 
 /// (whole tank, turret only) share of visible area the shell gets through.
 fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> (f64, f64) {
+    let (all, tur) = front_frame(plates, angle, s, px).through(plates, s);
+    (all.unwrap_or(1.0), tur.unwrap_or(1.0))
+}
+
+/// The tank as a level enemy 60 m away sees it, `angle` degrees off straight-on.
+fn front_frame(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> raster::Frame {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for v in plates.iter().filter(|p| p.part != Part::Gun).flat_map(|p| p.v) {
+    for v in plates.iter().filter(|p| !matches!(p.part, Part::Gun | Part::Barrel)).flat_map(|p| p.v) {
         for k in 0..3 {
             lo[k] = lo[k].min(v[k]);
             hi[k] = hi[k].max(v[k]);
@@ -76,9 +172,7 @@ fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> (f64,
         target: armor::scale(armor::add(lo, hi), 0.5),
         fov: 2.0 * (radius / 60.0).atan(),
     };
-    let f = raster::render(plates, &cam, px, px, s, ColorMode::Penetration, Layers { primary: true, spaced: true });
-    let (all, tur) = f.through(plates, s);
-    (all.unwrap_or(1.0), tur.unwrap_or(1.0))
+    raster::render(plates, &cam, px, px, s, ColorMode::Penetration, Layers { primary: true, spaced: true })
 }
 
 /// The hull angle (0 to 45 degrees off straight-on) that lets the fewest shots in.
@@ -112,7 +206,7 @@ pub fn front(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell) -> Option<Fron
             after += share(&thick, a as f32, s, 180).0 / 3.0;
         }
     }
-    Some(Front { whole: before, turret, armor_gain: before / after.max(0.001), best_angle: best })
+    Some(Front { whole: before, turret, armor_gain: before / after.max(0.001), best_angle: best, block: gun_block(raw, t, l, s, 1.0) })
 }
 
 /// The middle shell of the tier, from one class or all of them: what a tank
@@ -564,6 +658,14 @@ fn tips(c: &Ctx) -> Vec<String> {
         } else if at <= 0.7 {
             out.push(format!("Face enemies straight on. Turning more shows weaker sides ({} of frontal shots go in).", pct(fr.whole)));
         }
+    }
+    if let Some(b) = c.front.and_then(|f| f.block) {
+        out.push(if b.works() {
+            let saves = b.saves().map(|w| format!(", mostly on the {w}")).unwrap_or_default();
+            format!("Gun block while reloading: {}. The barrel stops {} of shells that hit it first{saves}.", b.pose(s.depression, s.elevation), pct(b.what.stops))
+        } else {
+            format!("Don't count on gun blocking: the barrel takes {:.0} mm off a shell and rarely covers a spot where that's enough.", b.barrel_mm)
+        });
     }
     if s.depression < 6.0 {
         out.push(format!("Only {:.0}° of gun depression: fight on flat ground or round corners, not over ridges.", s.depression));
