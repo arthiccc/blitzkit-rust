@@ -4,6 +4,8 @@ mod armor;
 mod data;
 mod dava;
 mod dvpl;
+mod garage;
+mod icons;
 mod raster;
 mod mods;
 mod rows;
@@ -16,21 +18,29 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui::{self, Color32, RichText};
 
 use data::{Class, Db, Loadout, Tank, nation_label, roman};
-use mods::{CATEGORIES, Mods, Setup};
+use icons::Icons;
+use mods::{Mods, Setup};
 use rows::{Row, Section};
 
 fn main() -> eframe::Result {
+    let mut size = [1280.0, 860.0];
+    // debug-only: window size for screenshots, e.g. BLITZKIT_SIZE=1920x1017
+    if cfg!(debug_assertions) {
+        if let Some((w, h)) = std::env::var("BLITZKIT_SIZE").ok().as_deref().and_then(|s| s.split_once('x')) {
+            size = [w.parse().unwrap_or(size[0]), h.parse().unwrap_or(size[1])];
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("BlitzKit Rust")
-            .with_inner_size([1280.0, 820.0])
+            .with_inner_size(size)
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native("blitzkit-rust", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
-const GOLD: Color32 = Color32::from_rgb(240, 190, 90);
+const GOLD: Color32 = Color32::from_rgb(255, 200, 92);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -85,6 +95,8 @@ struct App {
     /// debug-only scripted walkthrough used to record the demo video
     tour: Option<Tour>,
     armor: ArmorView,
+    icons: Icons,
+    focus: Option<garage::Focus>,
 }
 
 struct ArmorView {
@@ -109,6 +121,7 @@ struct Tour {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        garage::theme(&cc.egui_ctx);
         let saved = cc.storage.and_then(|s| s.get_string("install_path"));
         #[cfg(debug_assertions)]
         let saved = std::env::var("BLITZ_PATH").ok().or(saved);
@@ -149,6 +162,8 @@ impl App {
                 drawn: String::new(),
                 plates: vec![],
             },
+            icons: Icons::new(&PathBuf::new()),
+            focus: None,
         };
         #[cfg(debug_assertions)]
         if std::env::var("BLITZKIT_TOUR").is_ok() {
@@ -178,6 +193,9 @@ impl App {
             self.loading = None;
             match res {
                 Ok(db) => {
+                    self.icons = Icons::new(&PathBuf::from(self.path.trim()));
+                    self.armor.raw.clear();
+                    self.armor.drawn.clear();
                     self.db = Some(db);
                     self.selected = None;
                     self.compare.clear();
@@ -199,7 +217,9 @@ impl App {
                             self.tab = Tab::Armor;
                         }
                         if std::env::var("BLITZKIT_DEMO_EQUIP").is_ok() {
-                            self.setup.equipment = [[1, 1, 1], [1, 0, 2], [1, 0, 0]];
+                            self.setup.equipment = [[2, 1, 1], [1, 2, 1], [1, 2, 2]];
+                            self.setup.provisions = vec!["hot_coffee".into(), "improved_fuel".into()];
+                            self.focus = Some(garage::Focus::Provision("hot_coffee".into()));
                         }
                     }
                 }
@@ -237,6 +257,7 @@ impl App {
             self.selected = Some(i);
             self.loadout = db.tanks[i].top_loadout();
             self.setup = Setup::default();
+            self.focus = None;
             if self.tab == Tab::Compare {
                 self.tab = Tab::Tankopedia;
             }
@@ -571,12 +592,15 @@ impl App {
                     }
                 }
             });
-            egui::Grid::new("overview").spacing([20.0, 3.0]).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(20.0, 4.0);
+                // one two-line label each, so they wrap as whole items
                 let kv = |ui: &mut egui::Ui, k: &str, v: String| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(k).small().weak());
-                        ui.label(v);
-                    });
+                    let mut job = egui::text::LayoutJob::default();
+                    let format = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
+                    job.append(&format!("{k}\n"), 0.0, format(12.0, ui.visuals().weak_text_color()));
+                    job.append(&v, 0.0, format(14.0, ui.visuals().text_color()));
+                    ui.label(ui.fonts_mut(|f| f.layout_job(job)));
                 };
                 kv(ui, "Nation", nation_label(&t.nation));
                 kv(ui, "Class", t.class.label().into());
@@ -592,7 +616,6 @@ impl App {
                 }
                 kv(ui, "ID", t.tank_id().map(|v| v.to_string()).unwrap_or_else(|| t.id.to_string()));
                 kv(ui, "Game name", t.key.clone());
-                ui.end_row();
             });
 
             // ------------------------------------------------ tech tree line
@@ -649,8 +672,8 @@ impl App {
 
             // ------------------------------------------------ modules
             let l = &mut self.loadout;
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Modules");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("MODULES").size(12.0).strong().color(Color32::WHITE));
                 if ui.small_button("Stock").clicked() {
                     *l = t.stock_loadout();
                 }
@@ -658,38 +681,33 @@ impl App {
                     *l = t.top_loadout();
                 }
             });
-            ui.horizontal_wrapped(|ui| {
-                module_combo(ui, "Turret", "turret", &mut l.turret, t.turrets.iter().map(|m| (m.tier, m.name.as_str())));
-                l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
-                module_combo(ui, "Gun", "gun", &mut l.gun, t.turrets[l.turret].guns.iter().map(|m| (m.tier, m.name.as_str())));
-                module_combo(ui, "Engine", "engine", &mut l.engine, t.engines.iter().map(|m| (m.tier, m.name.as_str())));
-                module_combo(ui, "Tracks", "chassis", &mut l.chassis, t.chassis.iter().map(|m| (m.tier, m.name.as_str())));
-                let gun = &t.turrets[l.turret].guns[l.gun];
-                l.shell = l.shell.min(gun.shells.len().saturating_sub(1));
-                if !gun.shells.is_empty() {
-                    ui.label("Shell");
-                    egui::ComboBox::from_id_salt("shell")
-                        .selected_text(gun.shells[l.shell].kind_short())
-                        .show_ui(ui, |ui| {
-                            for (k, s) in gun.shells.iter().enumerate() {
-                                ui.selectable_value(&mut l.shell, k, format!("{} ({})", s.kind_short(), s.name));
-                            }
-                        });
-                }
-            });
-            let loadout = *l;
-            let ext = t.extended_tags(loadout);
+            l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
+            let guns = &t.turrets[l.turret].guns;
+            let mut cards = [
+                ("Turret", &mut l.turret, t.turrets.iter().map(|m| (m.tier, m.name.as_str())).collect::<Vec<_>>()),
+                ("Gun", &mut l.gun, guns.iter().map(|m| (m.tier, m.name.as_str())).collect()),
+                ("Engine", &mut l.engine, t.engines.iter().map(|m| (m.tier, m.name.as_str())).collect()),
+                ("Chassis", &mut l.chassis, t.chassis.iter().map(|m| (m.tier, m.name.as_str())).collect()),
+            ];
+            let per_row = if ui.available_width() >= 960.0 { 4 } else { 2 };
+            let width = ((ui.available_width() - 12.0) / per_row as f32 - 8.0).min(330.0);
+            for row in cards.chunks_mut(per_row) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (kind, sel, items) in row {
+                        module_card(ui, &mut self.icons, kind, width, sel, items);
+                    }
+                });
+            }
+            // the turret may just have changed, and with it the guns
+            l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
+            l.shell = l.shell.min(t.turrets[l.turret].guns[l.gun].shells.len().saturating_sub(1));
 
-            // ------------------------------------------------ equipment / provisions / consumables
-            ui.add_space(4.0);
-            equipment_ui(ui, db, t, &mut self.setup);
-            ui.add_space(4.0);
-            ui.columns(2, |cols| {
-                cols[0].style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                cols[1].style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                provisions_ui(&mut cols[0], db, t, &ext, &mut self.setup);
-                consumables_ui(&mut cols[1], db, t, &ext, &mut self.setup);
-            });
+            // ------------------------------------------------ equipment, ammo, provisions, consumables
+            ui.add_space(12.0);
+            garage::show(ui, db, t, l, &mut self.setup, &mut self.focus, &mut self.icons);
+            let loadout = *l;
+            ui.add_space(8.0);
             ui.separator();
 
             // ------------------------------------------------ stats
@@ -699,7 +717,7 @@ impl App {
 
             ui.horizontal(|ui| {
                 ui.label("Rank against:");
-                let tc = format!("Tier {} {}s", roman(t.tier), t.class.label().to_lowercase());
+                let tc = format!("Tier {} {}", roman(t.tier), t.class.plural());
                 ui.selectable_value(&mut self.scope, Scope::TierClass, tc);
                 ui.selectable_value(&mut self.scope, Scope::Tier, format!("All tier {}", roman(t.tier)));
                 ui.selectable_value(&mut self.scope, Scope::All, "All tanks");
@@ -932,6 +950,13 @@ impl App {
             av.cam_for = Some(i);
         }
 
+        // ---- modules and crew beside the model
+        if ui.available_width() > 760.0 {
+            egui::Panel::right("internals").frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() })).resizable(false).exact_size(290.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| garage::internals(ui, db, t, self.loadout));
+            });
+        }
+
         // ---- viewport
         let size = ui.available_size() - egui::vec2(0.0, 92.0);
         let (rect, resp) = ui.allocate_exact_size(size.max(egui::vec2(200.0, 150.0)), egui::Sense::click_and_drag());
@@ -1049,112 +1074,29 @@ fn module_combo<'a>(
         });
 }
 
-fn equipment_ui(ui: &mut egui::Ui, db: &Db, t: &Tank, setup: &mut Setup) {
-    ui.horizontal(|ui| {
-        ui.strong("Equipment");
-        if ui.small_button("Clear").clicked() {
-            setup.equipment = [[0; 3]; 3];
-        }
-    });
-    let Some(preset) = db.catalog.preset_for(t) else {
-        ui.label(RichText::new("no equipment data").weak());
-        return;
-    };
-    egui::Grid::new("equip").spacing([18.0, 4.0]).show(ui, |ui| {
-        for c in CATEGORIES {
-            ui.label(RichText::new(c).small().weak());
-        }
-        ui.end_row();
-        for (lvl, row) in preset.iter().enumerate().take(3) {
-            for (cat, pair) in row.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    for opt in 0..2u8 {
-                        let key = &pair[opt as usize];
-                        let Some(dev) = db.catalog.devices.get(key) else { continue };
-                        let on = setup.equipment[lvl][cat] == opt + 1;
-                        let effect = dev.has_stat_effect();
-                        let mut txt = RichText::new(short(&dev.name, 24)).small();
-                        if !effect {
-                            txt = txt.italics();
-                        }
-                        let resp = ui.selectable_label(on, txt).on_hover_text(hover(&dev.name, &dev.description, effect));
-                        if resp.clicked() {
-                            setup.equipment[lvl][cat] = if on { 0 } else { opt + 1 };
-                        }
-                    }
-                });
-            }
-            ui.end_row();
-        }
-    });
-}
-
-fn provisions_ui(ui: &mut egui::Ui, db: &Db, t: &Tank, ext: &[String], setup: &mut Setup) {
-    ui.horizontal(|ui| {
-        ui.strong(format!("Provisions ({}/{})", setup.provisions.len(), t.provision_slots));
-        if ui.small_button("Clear").clicked() {
-            setup.provisions.clear();
-        }
-    });
-    let avail = db.catalog.provisions_for(t, ext);
-    if avail.is_empty() {
-        ui.label(RichText::new("none available").weak());
+/// A module slot: the game's icon next to a picker.
+fn module_card(ui: &mut egui::Ui, icons: &mut Icons, kind: &str, width: f32, sel: &mut usize, items: &[(u32, &str)]) {
+    let Some(&(tier, name)) = items.get(*sel) else { return };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, garage::PANEL);
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if let Some(t) = icons.module(ui.ctx(), kind, 40.0) {
+        ui.image((t.id(), egui::Vec2::splat(40.0)));
     }
-    ui.horizontal_wrapped(|ui| {
-        for p in avail {
-            let on = setup.provisions.contains(&p.key);
-            let full = setup.provisions.len() as u32 >= t.provision_slots;
-            let effect = p.has_stat_effect();
-            let mut txt = RichText::new(&p.name).small();
-            if !effect {
-                txt = txt.italics();
-            }
-            let resp = ui
-                .add_enabled(on || !full, egui::Button::selectable(on, txt))
-                .on_hover_text(hover(&p.name, &p.description, effect));
-            if resp.clicked() {
-                if on {
-                    setup.provisions.retain(|k| k != &p.key);
-                } else {
-                    setup.provisions.push(p.key.clone());
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.label(RichText::new(if kind == "Chassis" { "Tracks" } else { kind }).small().weak());
+        egui::ComboBox::from_id_salt(kind)
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(format!("{} {name}", roman(tier)))
+            .show_ui(ui, |ui| {
+                for (k, (tier, name)) in items.iter().enumerate() {
+                    ui.selectable_value(sel, k, format!("{} {name}", roman(*tier)));
                 }
-            }
-        }
-    });
-}
-
-fn consumables_ui(ui: &mut egui::Ui, db: &Db, t: &Tank, ext: &[String], setup: &mut Setup) {
-    ui.horizontal(|ui| {
-        ui.strong(format!("Consumables ({} slots)", t.consumable_slots));
-        if ui.small_button("Clear").clicked() {
-            setup.consumables.clear();
-        }
-    });
-    ui.label(RichText::new("click one to see its effect while active").small().weak());
-    let avail = db.catalog.consumables_for(t, ext);
-    ui.horizontal_wrapped(|ui| {
-        for c in avail {
-            let effect = c.has_stat_effect();
-            let on = setup.consumables.contains(&c.key);
-            let cd = c.cooldown.map(|v| format!(" {v:.0}s")).unwrap_or_default();
-            let dur = c.duration.map(|v| format!("\nLasts {v:.0}s")).unwrap_or_default();
-            let desc = format!("{}{dur}", c.description);
-            let mut txt = RichText::new(format!("{}{cd}", c.name)).small();
-            if !effect {
-                txt = txt.italics();
-            }
-            let resp = ui
-                .add_enabled(effect, egui::Button::selectable(on, txt))
-                .on_hover_text(hover(&c.name, &desc, effect))
-                .on_disabled_hover_text(hover(&c.name, &desc, effect));
-            if resp.clicked() {
-                if on {
-                    setup.consumables.retain(|k| k != &c.key);
-                } else {
-                    setup.consumables.push(c.key.clone());
-                }
-            }
-        }
+            });
     });
 }
 
@@ -1193,15 +1135,6 @@ fn stat_section(
             ui.end_row();
         }
     });
-}
-
-fn hover(name: &str, desc: &str, effect: bool) -> String {
-    let note = if effect { "" } else { "\n\n(not reflected in the numbers here)" };
-    format!("{name}\n{desc}{note}")
-}
-
-fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).collect::<String>() + "…" }
 }
 
 fn fmt0(v: f64) -> String {

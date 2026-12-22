@@ -27,6 +27,15 @@ impl Class {
             Class::Unknown => "?",
         }
     }
+    pub fn plural(self) -> &'static str {
+        match self {
+            Class::Light => "lights",
+            Class::Medium => "mediums",
+            Class::Heavy => "heavies",
+            Class::TankDestroyer => "TDs",
+            Class::Unknown => "tanks",
+        }
+    }
     /// the class names used inside the game files
     pub fn game_tag(self) -> &'static str {
         match self {
@@ -98,6 +107,7 @@ fn model_number(models: Option<Node>) -> u32 {
 pub struct Shell {
     pub name: String,
     pub kind: String,
+    pub icon: String,
     pub caliber: f64,
     pub damage: f64,
     pub module_damage: f64,
@@ -159,6 +169,7 @@ pub struct Gun {
     pub tags: Vec<String>,
     pub shells: Vec<Shell>,
     pub armor: ArmorMap,
+    pub hp: f64,
     /// number in the model name, e.g. Gun_01 -> 1
     pub model_id: u32,
 }
@@ -201,6 +212,8 @@ pub struct Turret {
     pub view_range: f64,
     pub weight: f64,
     pub invis_factor: f64,
+    pub rotator_hp: f64,
+    pub optics_hp: f64,
     pub guns: Vec<Gun>,
     pub armor: ArmorMap,
     pub model_id: u32,
@@ -215,6 +228,7 @@ pub struct Engine {
     pub power: f64,
     pub weight: f64,
     pub fire_chance: f64,
+    pub hp: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +244,7 @@ pub struct Chassis {
     /// hull position relative to the tank origin (Y up)
     pub hull_position: [f32; 3],
     pub track_armor: f64,
+    pub hp: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -257,6 +272,8 @@ pub struct Tank {
     pub consumable_slots: u32,
     pub provision_slots: u32,
     pub hull_hp: f64,
+    pub ammo_hp: f64,
+    pub fuel_hp: f64,
     pub hull_weight: f64,
     pub hull_armor: ArmorMap,
     /// turret origin relative to the hull (Y up)
@@ -397,11 +414,20 @@ impl Tank {
         let weight_kg =
             self.hull_weight + self.other_weight + turret.weight + gun.weight + engine.weight + chassis.weight;
         let weight_t = weight_kg / 1000.0;
+
+        // A 100% crew, as the garage shows it. The commander lends the others 10%
+        // of his level, and a role nobody has as a main job gets half of that.
+        let commander = 1.0 + m.crew_pct / 100.0;
+        let skill = |role: &str| -> f64 {
+            let main = self.crew.iter().any(|c| c.split(' ').next() == Some(role));
+            crew_factor(commander * if main { 1.1 } else { 1.05 })
+        };
+        let (loader, gunner, driver) = (skill("Loader"), skill("Gunner"), skill("Driver"));
         let power = engine.power * m.power_f;
 
         // reload: factor (rammer), then reload-speed bonuses (berserk)
         let speedup = 1.0 + m.reload_speed_pct / 100.0;
-        let reloads: Vec<f64> = gun.reloads.iter().map(|r| r * m.reload_f / speedup).collect();
+        let reloads: Vec<f64> = gun.reloads.iter().map(|r| r * m.reload_f / speedup / loader).collect();
         let clip_reload_f = if gun_type == GunType::Clip { m.clip_reload_f } else { 1.0 };
         let reload = match gun_type {
             GunType::Autoreloader => reloads.iter().sum::<f64>() / reloads.len() as f64,
@@ -436,9 +462,9 @@ impl Tank {
         };
 
         let terrain = [
-            chassis.terrain[0] / m.terrain_f[0],
-            chassis.terrain[1] / m.terrain_f[1],
-            chassis.terrain[2] / m.terrain_f[2],
+            chassis.terrain[0] / m.terrain_f[0] / driver,
+            chassis.terrain[1] / m.terrain_f[1] / driver,
+            chassis.terrain[2] / m.terrain_f[2] / driver,
         ];
         let class = self.class.game_tag();
         let camo_base_still = self.camo_still * turret.invis_factor;
@@ -463,8 +489,8 @@ impl Tank {
             reload,
             reloads,
             intra_clip,
-            aim_time: gun.aim_time * m.aim_f,
-            dispersion: gun.dispersion * m.dispersion_f,
+            aim_time: gun.aim_time * m.aim_f / gunner,
+            dispersion: gun.dispersion * m.dispersion_f / gunner,
             disp_move: chassis.disp_move * m.disp_factor_f,
             disp_rotation: chassis.disp_rotation * m.disp_factor_f,
             disp_turret: gun.disp_turret * m.disp_factor_f,
@@ -477,8 +503,8 @@ impl Tank {
             speed_backward: self.speed_backward + m.speed_bwd_add,
             terrain,
             hull_traverse: chassis.traverse * m.hull_traverse_f,
-            turret_traverse: turret.traverse * m.turret_traverse_f,
-            view_range: turret.view_range * (1.0 + m.view_pct(class) / 100.0),
+            turret_traverse: turret.traverse * m.turret_traverse_f * gunner,
+            view_range: turret.view_range * (1.0 + m.view_pct(class) / 100.0) * crew_factor(commander),
             camo_still,
             camo_moving,
             camo_shot_still: camo_still * gun.invis_at_shot,
@@ -486,6 +512,11 @@ impl Tank {
             fire_chance: engine.fire_chance,
         })
     }
+}
+
+/// How much better than its raw file value a stat is at crew level `level` (1.0 = 100%).
+fn crew_factor(level: f64) -> f64 {
+    (0.375 * level + 0.5) / 0.875
 }
 
 pub struct Db {
@@ -810,6 +841,7 @@ fn parse_shell(s: Node, strings: &Strings) -> Shell {
     Shell {
         name: name_of(s, None, strings, s.tag_name().name()),
         kind: child_text(s, "kind").unwrap_or("?").to_string(),
+        icon: child_text(s, "icon").unwrap_or("ap").to_string(),
         caliber: num(s, "caliber").unwrap_or(0.0),
         damage: damage.and_then(|d| num(d, "armor")).unwrap_or(0.0),
         module_damage: damage.and_then(|d| num(d, "devices")).unwrap_or(0.0),
@@ -889,6 +921,7 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         tags: mtext(v, s, "tags").unwrap_or("").split_whitespace().map(String::from).collect(),
         shells,
         armor: parse_armor(mchild(v, s, "armor")),
+        hp: mnum(v, s, "maxHealth").unwrap_or(0.0),
         model_id: model_number(mchild(v, s, "models")),
     }
 }
@@ -928,6 +961,8 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 view_range: mnum(t, s, "circularVisionRadius").unwrap_or(0.0),
                 weight: mnum(t, s, "weight").unwrap_or(0.0),
                 invis_factor: mnum(t, s, "invisibilityFactor").unwrap_or(1.0),
+                rotator_hp: mpath(t, s, "turretRotatorHealth", "maxHealth").unwrap_or(0.0),
+                optics_hp: mpath(t, s, "surveyingDeviceHealth", "maxHealth").unwrap_or(0.0),
                 guns: mchild(t, s, "guns").map(|g| elems(g).map(|g| parse_gun(g, ctx)).collect()).unwrap_or_default(),
                 armor: parse_armor(mchild(t, s, "armor")),
                 model_id: model_number(mchild(t, s, "models")),
@@ -947,6 +982,7 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 power: mnum(e, s, "power").unwrap_or(0.0),
                 weight: mnum(e, s, "weight").unwrap_or(0.0),
                 fire_chance: mnum(e, s, "fireStartingChance").unwrap_or(0.0),
+                hp: mnum(e, s, "maxHealth").unwrap_or(0.0),
             }
         })
         .collect();
@@ -970,6 +1006,7 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 disp_rotation: mpath(c, s, "shotDispersionFactors", "vehicleRotation").unwrap_or(0.0),
                 hull_position: vec3(mtext(c, s, "hullPosition")),
                 track_armor: mpath(c, s, "armor", "leftTrack").unwrap_or(0.0),
+                hp: mnum(c, s, "maxHealth").unwrap_or(0.0),
             }
         })
         .collect();
@@ -978,10 +1015,10 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         return None;
     }
 
-    let first_weight = |section: &str, map: &HashMap<&str, Node>| -> f64 {
+    let first = |section: &str, map: &HashMap<&str, Node>, tag: &str| -> f64 {
         child(root, section)
             .and_then(|s| elems(s).next())
-            .map(|n| mnum(n, map.get(n.tag_name().name()).copied(), "weight").unwrap_or(0.0))
+            .map(|n| mnum(n, map.get(n.tag_name().name()).copied(), tag).unwrap_or(0.0))
             .unwrap_or(0.0)
     };
 
@@ -1036,10 +1073,12 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         consumable_slots: num(root, "consumableSlots").unwrap_or(3.0) as u32,
         provision_slots: num(root, "provisionSlots").unwrap_or(3.0) as u32,
         hull_hp: num(hull, "maxHealth").unwrap_or(0.0),
+        ammo_hp: child(hull, "ammoBayHealth").and_then(|a| num(a, "maxHealth")).unwrap_or(0.0),
+        fuel_hp: first("fuelTanks", &ctx.fuel, "maxHealth"),
         hull_weight: num(hull, "weight").unwrap_or(0.0),
         hull_armor: parse_armor(child(hull, "armor")),
         turret_position: vec3(child(hull, "turretPositions").and_then(|t| child_text(t, "turret"))),
-        other_weight: first_weight("fuelTanks", &ctx.fuel) + first_weight("radios", &ctx.radios),
+        other_weight: first("fuelTanks", &ctx.fuel, "weight") + first("radios", &ctx.radios, "weight"),
         speed_forward: speed.and_then(|s| num(s, "forward")).unwrap_or(0.0),
         speed_backward: speed.and_then(|s| num(s, "backward")).unwrap_or(0.0),
         camo_still: camo.and_then(|c| num(c, "still")).unwrap_or(0.0),

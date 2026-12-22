@@ -16,16 +16,16 @@ think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app
 
 ![armor inspector](docs/armor.gif)
 
-![tankopedia](docs/tankopedia.gif)
+![tankopedia](docs/tankopedia.png)
 
-full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us tanks, ur install shows all of them)
+full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us tanks, ur install shows all of them, older ui)
 
 ## what u get
 
 **tankopedia**
 - price, sell price, research xp, tank id, full tech tree line w/ total xp + credits
 - any module combo, any shell, stock/top in one click
-- equipment, provisions, consumables. pick them and the numbers actually change
+- garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader, aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
 - every stat ranked vs same tier + class, same tier, or all tanks
@@ -56,7 +56,8 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 ## notes
 
 - numbers = base game values + whatever equipment/provisions/consumables u pick
-- crew skills not in yet, so blitzkit shows better reload etc (it assumes maxed crew)
+- numbers assume a 100% crew, food + vents count. crew skills not in yet, so garage numbers can be ~1% off
+- module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead
 - autoreloader dpm = avg of its per-shell reloads
 - game data belongs to wargaming. none of it is in this repo, the app only reads ur own install
 
@@ -64,16 +65,16 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 
 | | |
 |---|---|
-| rust | ~3,500 lines (no blanks/comments), 9 files |
+| rust | ~4,200 lines (no blanks/comments), 11 files |
 | `unsafe` | 0 |
-| direct deps | 5: eframe, lz4_flex, roxmltree, serde_json, crc32fast |
-| crates in Cargo.lock | 430 (mostly egui + wgpu) |
+| direct deps | 6: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp |
+| crates in Cargo.lock | 431 (mostly egui + wgpu) |
 | windows build | ~6.3 MB zipped, CI builds it every push |
-| formats decoded | dvpl, xml, yaml, sc2, scg |
+| formats decoded | dvpl, xml, yaml, sc2, scg, packed webp atlases |
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 13/13 tanks, all 9 nations, 0 parse errors |
-| tests | 4 (3 run against a real game install) |
+| tests | 8 (4 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

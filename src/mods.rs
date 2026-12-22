@@ -39,6 +39,8 @@ pub struct Mods {
     pub speed_bwd_add: f64,
     /// own armor thickness multiplier (Enhanced Armor)
     pub armor_f: f64,
+    /// crew level bonus from food and ventilation, in percent
+    pub crew_pct: f64,
 }
 
 impl Default for Mods {
@@ -66,6 +68,7 @@ impl Default for Mods {
             speed_fwd_add: 0.0,
             speed_bwd_add: 0.0,
             armor_f: 1.0,
+            crew_pct: 0.0,
         }
     }
 }
@@ -131,6 +134,8 @@ impl Filter {
 #[derive(Clone, Debug)]
 pub struct Item {
     pub key: String,
+    /// name of its picture in the game's UI style sheets
+    pub icon: String,
     pub name: String,
     pub description: String,
     /// script name from the game file, e.g. "StaticFactorDevice"
@@ -147,13 +152,6 @@ pub struct Item {
 impl Item {
     fn v(&self, k: &str) -> f64 {
         self.vals.get(k).copied().unwrap_or(0.0)
-    }
-
-    /// Does this item change any number we show?
-    pub fn has_stat_effect(&self) -> bool {
-        let mut m = Mods::default();
-        self.apply(&mut m);
-        format!("{m:?}") != format!("{:?}", Mods::default())
     }
 
     /// Items with no vehicle filter at all are event-only in current data, so they are hidden.
@@ -181,6 +179,8 @@ impl Item {
                     _ => {}
                 }
             }
+            "Stimulator" => m.crew_pct += self.v("crewLevelIncrease"),
+            "StaticAdditiveDevice" if self.attribute == "crewLevelIncrease" => m.crew_pct += self.v("value"),
             "CalibratedShells" => {
                 for kind in ["ARMOR_PIERCING", "ARMOR_PIERCING_CR", "HOLLOW_CHARGE", "HIGH_EXPLOSIVE", "ARMOR_PIERCING_HE"] {
                     *m.pen.entry(kind.into()).or_default() += self.v(kind);
@@ -253,7 +253,7 @@ pub type SlotPair = [String; 2];
 /// A preset: 3 levels × (attack, defence, specialization).
 pub type Preset = Vec<[SlotPair; 3]>;
 
-pub const CATEGORIES: [&str; 3] = ["Attack", "Defence", "Specialization"];
+pub const CATEGORIES: [&str; 3] = ["COMBAT POWER", "VITALITY", "SPECIALIZATION"];
 
 #[derive(Default)]
 pub struct Catalog {
@@ -261,6 +261,8 @@ pub struct Catalog {
     pub presets: HashMap<String, Preset>,
     pub consumables: Vec<Item>,
     pub provisions: Vec<Item>,
+    /// module or crew member -> chance that a shell passing through damages it
+    pub hit_chance: HashMap<String, f64>,
 }
 
 /// User choices for one tank.
@@ -355,6 +357,17 @@ pub fn load_catalog(common: &Path, strings: &Strings) -> (Catalog, Vec<String>) 
             }
         }
     }
+    if let Some(src) = read("vehicle.xml") {
+        if let Ok(doc) = Document::parse(&src) {
+            if let Some(m) = child(doc.root_element(), "materials") {
+                for k in elems(m) {
+                    if let Some(c) = child_text(k, "chanceToHitByProjectile").and_then(|c| c.parse().ok()) {
+                        cat.hit_chance.insert(k.tag_name().name().to_string(), c);
+                    }
+                }
+            }
+        }
+    }
     // only the regular-battle lists; event modes have their own files
     if let Some(src) = read("consumables/common.xml") {
         if let Ok(doc) = Document::parse(&src) {
@@ -409,6 +422,7 @@ fn parse_item(d: Node, strings: &Strings) -> Item {
         description,
         script: script.text().map(str::trim).unwrap_or("").to_string(),
         attribute,
+        icon: child_text(d, "icon").unwrap_or("").to_string(),
         filter: child(d, "vehicleFilter").map(parse_filter),
         cooldown: vals.get("cooldown").copied(),
         duration: vals.get("duration").copied(),

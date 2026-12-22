@@ -1,0 +1,528 @@
+//! The loadout screen: equipment, provisions, consumables and ammo as icon
+//! tiles with a detail panel, laid out like the in-game garage.
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+
+use crate::data::{Db, Loadout, Tank};
+use crate::icons::Icons;
+use crate::mods::{CATEGORIES, Item, Setup};
+use crate::rows::{self, Better};
+
+pub const ORANGE: Color32 = Color32::from_rgb(255, 166, 0);
+pub const GREEN: Color32 = Color32::from_rgb(52, 224, 32);
+pub const RED: Color32 = Color32::from_rgb(238, 82, 62);
+pub const PANEL: Color32 = Color32::from_rgb(29, 34, 40);
+const TILE: Color32 = Color32::from_rgb(66, 72, 78);
+const TILE_ON: Color32 = Color32::from_rgb(38, 82, 38);
+const DARK: Color32 = Color32::from_rgb(19, 22, 26);
+
+/// The item shown in the detail panel.
+#[derive(Clone, PartialEq)]
+pub enum Focus {
+    Device { lvl: usize, cat: usize, opt: u8 },
+    Provision(String),
+    Consumable(String),
+}
+
+struct Page<'a> {
+    db: &'a Db,
+    t: &'a Tank,
+    icons: &'a mut Icons,
+    /// hovered this frame
+    hovered: Option<Focus>,
+}
+
+pub fn show(
+    ui: &mut Ui,
+    db: &Db,
+    t: &Tank,
+    loadout: &mut Loadout,
+    setup: &mut Setup,
+    focus: &mut Option<Focus>,
+    icons: &mut Icons,
+) {
+    let mut page = Page { db, t, icons, hovered: None };
+    // the panel describes last frame's hover, so tiles can be drawn first
+    let hover_id = ui.scope_id().with("garage_hover");
+    let hovered: Option<Focus> = ui.data(|d| d.get_temp::<Hover>(hover_id)).and_then(|h| h.0);
+    let shown = hovered.or_else(|| focus.clone());
+
+    let width = ui.available_width();
+    const EQUIP: f32 = 478.0;
+    let detail = (width - EQUIP - 24.0).clamp(270.0, 330.0);
+    let roomy = width >= EQUIP + detail + 300.0;
+    let side = width >= EQUIP + detail + 14.0;
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        column(ui, EQUIP.min(width), |ui| {
+            page.equipment(ui, setup, focus);
+            if !side {
+                ui.add_space(8.0);
+                page.detail(ui, *loadout, setup, shown.as_ref());
+            }
+            if !roomy {
+                ui.add_space(8.0);
+                page.supplies(ui, loadout, setup, focus);
+            }
+        });
+        if roomy {
+            // no wider than its tiles need, so the detail panel stays close by
+            let w = (width - EQUIP - detail - 40.0).min(540.0);
+            column(ui, w, |ui| page.supplies(ui, loadout, setup, focus));
+        }
+        if side {
+            column(ui, detail, |ui| page.detail(ui, *loadout, setup, shown.as_ref()));
+        }
+    });
+    let now = page.hovered;
+    ui.data_mut(|d| d.insert_temp(hover_id, Hover(now)));
+}
+
+#[derive(Clone, Default)]
+struct Hover(Option<Focus>);
+
+fn column(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(w);
+        add(ui);
+    });
+}
+
+pub fn heading(ui: &mut Ui, text: &str, note: &str) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(RichText::new(text).size(12.0).strong().color(Color32::WHITE));
+        ui.label(RichText::new(note).size(12.0).weak());
+        ui.add(egui::Button::new(RichText::new("clear").size(12.0).weak()).frame(false))
+    })
+    .inner
+}
+
+struct Look {
+    on: bool,
+    focused: bool,
+    /// a tick in the corner, as the game marks fitted provisions
+    tick: bool,
+}
+
+/// One square icon button. Without an icon it falls back to the item's name.
+fn tile(ui: &mut Ui, size: f32, tex: Option<egui::TextureHandle>, name: &str, look: Look) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, look.on, name));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let p = ui.painter();
+    let mut fill = if look.on { TILE_ON } else { TILE };
+    if resp.hovered() {
+        fill = fill.gamma_multiply(1.25);
+    }
+    p.rect_filled(rect, CornerRadius::same(3), fill);
+    if look.on {
+        // the lit strip on top of a fitted item
+        let bar = Rect::from_center_size(pos2(rect.center().x, rect.top() - 3.0), vec2(size * 0.36, 4.0));
+        p.rect_filled(bar, CornerRadius::same(2), GREEN);
+    }
+    let icon = rect.shrink(size * 0.04);
+    match tex {
+        Some(t) => {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.image(t.id(), icon, uv, Color32::WHITE);
+        }
+        None => {
+            let g = p.layout(name.to_string(), FontId::proportional(11.0), Color32::WHITE, icon.width());
+            p.galley(icon.center() - g.size() / 2.0, g, Color32::WHITE);
+        }
+    }
+    let edge = if look.focused { Stroke::new(2.0, ORANGE) } else { Stroke::new(1.0, Color32::from_white_alpha(16)) };
+    p.rect_stroke(rect, CornerRadius::same(3), edge, StrokeKind::Inside);
+    if look.tick {
+        let c = rect.right_bottom() - vec2(8.0, 8.0);
+        p.circle_filled(c, 8.0, Color32::WHITE);
+        let s = Stroke::new(2.0, Color32::from_rgb(30, 34, 38));
+        p.line_segment([c + vec2(-3.5, 0.0), c + vec2(-1.0, 3.0)], s);
+        p.line_segment([c + vec2(-1.0, 3.0), c + vec2(4.0, -3.0)], s);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Puts `key` in or takes it out. When every slot is full the oldest one makes room.
+fn toggle(list: &mut Vec<String>, key: &str, slots: usize) {
+    if let Some(i) = list.iter().position(|k| k == key) {
+        list.remove(i);
+    } else if slots > 0 {
+        while list.len() >= slots {
+            list.remove(0);
+        }
+        list.push(key.to_string());
+    }
+}
+
+impl Page<'_> {
+    fn icon(&mut self, ui: &Ui, it: &Item, size: f32) -> Option<egui::TextureHandle> {
+        self.icons.item(ui.ctx(), &it.icon, size)
+    }
+
+    fn equipment(&mut self, ui: &mut Ui, setup: &mut Setup, focus: &mut Option<Focus>) {
+        const S: f32 = 60.0;
+        const PAIR: f32 = S * 2.0 + 22.0;
+        let Some(preset) = self.db.catalog.preset_for(self.t) else {
+            ui.weak("This tank has no equipment data.");
+            return;
+        };
+        let used = setup.equipment.iter().flatten().filter(|p| **p > 0).count();
+        if heading(ui, "EQUIPMENT", &format!("{used}/9")).clicked() {
+            setup.equipment = Default::default();
+        }
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(26.0);
+            for (k, c) in CATEGORIES.iter().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(PAIR, 20.0), Sense::hover());
+                category_mark(ui, pos2(r.left() + 9.0, r.center().y), k);
+                ui.painter().text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(12.0), Color32::from_gray(215));
+            }
+        });
+        for (lvl, row) in preset.iter().enumerate().take(3) {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, S + 16.0), Sense::hover());
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, ["I", "II", "III"][lvl], FontId::proportional(15.0), Color32::WHITE);
+                for (cat, pair) in row.iter().enumerate() {
+                    let (r, _) = ui.allocate_exact_size(vec2(PAIR, S + 16.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(4), DARK);
+                    let mut ui = ui.new_child(
+                        egui::UiBuilder::new().max_rect(r.shrink(8.0)).layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for opt in 1..=2u8 {
+                        let Some(dev) = self.db.catalog.devices.get(&pair[opt as usize - 1]) else { continue };
+                        let me = Focus::Device { lvl, cat, opt };
+                        let on = setup.equipment[lvl][cat] == opt;
+                        let tex = self.icon(&ui, dev, S);
+                        let look = Look { on, focused: focus.as_ref() == Some(&me), tick: false };
+                        let resp = tile(&mut ui, S, tex, &dev.name, look);
+                        if resp.clicked() {
+                            setup.equipment[lvl][cat] = if on { 0 } else { opt };
+                            *focus = Some(me.clone());
+                        }
+                        if resp.hovered() {
+                            self.hovered = Some(me);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    fn supplies(&mut self, ui: &mut Ui, loadout: &mut Loadout, setup: &mut Setup, focus: &mut Option<Focus>) {
+        let ext = self.t.extended_tags(*loadout);
+        let db = self.db;
+        // a module change can make a fitted item unavailable
+        setup.provisions.retain(|k| db.catalog.provisions.iter().any(|p| &p.key == k && p.available_for(self.t, &ext)));
+        setup.consumables.retain(|k| db.catalog.consumables.iter().any(|p| &p.key == k && p.available_for(self.t, &ext)));
+
+        self.ammo(ui, loadout);
+        ui.add_space(8.0);
+        let slots = self.t.provision_slots as usize;
+        if heading(ui, "PROVISIONS", &format!("{}/{slots}", setup.provisions.len())).clicked() {
+            setup.provisions.clear();
+        }
+        self.supply_row(ui, db.catalog.provisions_for(self.t, &ext), &mut setup.provisions, slots, focus, Focus::Provision);
+
+        ui.add_space(8.0);
+        let slots = self.t.consumable_slots as usize;
+        let note = format!("{}/{slots}, shown as if activated", setup.consumables.len());
+        if heading(ui, "CONSUMABLES", &note).clicked() {
+            setup.consumables.clear();
+        }
+        self.supply_row(ui, db.catalog.consumables_for(self.t, &ext), &mut setup.consumables, slots, focus, Focus::Consumable);
+    }
+
+    fn supply_row(
+        &mut self,
+        ui: &mut Ui,
+        items: Vec<&Item>,
+        fitted: &mut Vec<String>,
+        slots: usize,
+        focus: &mut Option<Focus>,
+        wrap: fn(String) -> Focus,
+    ) {
+        const S: f32 = 56.0;
+        if items.is_empty() {
+            ui.weak("None for this tank.");
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            for it in items {
+                let me = wrap(it.key.clone());
+                let on = fitted.contains(&it.key);
+                let tex = self.icon(ui, it, S);
+                let resp = tile(ui, S, tex, &it.name, Look { on, focused: focus.as_ref() == Some(&me), tick: on });
+                if resp.clicked() {
+                    toggle(fitted, &it.key, slots);
+                    *focus = Some(me.clone());
+                }
+                if resp.hovered() {
+                    self.hovered = Some(me);
+                }
+            }
+        });
+    }
+
+    fn ammo(&mut self, ui: &mut Ui, l: &mut Loadout) {
+        ui.label(RichText::new("AMMO").size(12.0).strong().color(Color32::WHITE));
+        let Some(gun) = self.t.turrets.get(l.turret).and_then(|t| t.guns.get(l.gun)) else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            for (k, sh) in gun.shells.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(128.0, 56.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, l.shell == k, sh.kind_short()));
+                let on = l.shell == k;
+                let p = ui.painter();
+                let fill = if on { Color32::from_rgb(52, 58, 64) } else { DARK };
+                p.rect_filled(rect, CornerRadius::same(4), if resp.hovered() { fill.gamma_multiply(1.3) } else { fill });
+                if on {
+                    p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, ORANGE), StrokeKind::Inside);
+                }
+                if let Some(t) = self.icons.shell(ui.ctx(), &sh.icon, 48.0) {
+                    let r = Rect::from_min_size(rect.min + vec2(4.0, 4.0), Vec2::splat(48.0));
+                    p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                let x = rect.left() + 58.0;
+                p.text(pos2(x, rect.top() + 10.0), Align2::LEFT_TOP, sh.kind_short(), FontId::proportional(14.0), Color32::WHITE);
+                let sub = format!("{:.0} mm", sh.pen_near);
+                p.text(pos2(x, rect.top() + 29.0), Align2::LEFT_TOP, sub, FontId::proportional(12.5), Color32::from_gray(180));
+                let resp = resp.on_hover_text(format!("{}\n{:.0} damage", sh.name, sh.damage));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    l.shell = k;
+                }
+            }
+        });
+    }
+
+    fn find(&self, f: &Focus) -> Option<&Item> {
+        let c = &self.db.catalog;
+        match f {
+            Focus::Device { lvl, cat, opt } => {
+                c.devices.get(c.preset_for(self.t)?.get(*lvl)?.get(*cat)?.get(*opt as usize - 1)?)
+            }
+            Focus::Provision(k) => c.provisions.iter().find(|p| &p.key == k),
+            Focus::Consumable(k) => c.consumables.iter().find(|p| &p.key == k),
+        }
+    }
+
+    fn detail(&mut self, ui: &mut Ui, loadout: Loadout, setup: &Setup, focus: Option<&Focus>) {
+        egui::Frame::new().fill(PANEL).corner_radius(6).inner_margin(16.0).show(ui, |ui| {
+            // a steady height, so the page below doesn't jump while hovering
+            ui.set_min_size(vec2(ui.available_width(), 300.0));
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let found = focus.and_then(|f| self.find(f).cloned().map(|i| (f, i)));
+            let Some((f, it)) = found else {
+                ui.label(RichText::new("Pick something to fit").size(17.0).color(Color32::WHITE));
+                ui.weak("Point at an icon to see what it does to this tank. Click to fit it or take it off.");
+                return;
+            };
+            ui.horizontal(|ui| {
+                if let Some(tex) = self.icon(ui, &it, 72.0) {
+                    ui.image((tex.id(), Vec2::splat(72.0)));
+                }
+                ui.add(egui::Label::new(RichText::new(&it.name).size(18.0).color(Color32::WHITE)).wrap());
+            });
+            let desc: Vec<&str> = it.description.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            ui.add(egui::Label::new(RichText::new(desc.join("\n")).size(13.5).color(Color32::from_gray(175))).wrap());
+            let times: Vec<String> = [("Lasts", it.duration), ("Cooldown", it.cooldown)]
+                .iter()
+                .filter_map(|(n, v)| v.map(|v| format!("{n} {v:.0} s")))
+                .collect();
+            if !times.is_empty() {
+                ui.label(RichText::new(times.join("   ")).size(13.5));
+            }
+            ui.separator();
+            let changes = self.changes(loadout, setup, f);
+            if changes.is_empty() {
+                ui.weak("No change to the stats this app shows.");
+            }
+            for c in changes {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(c.label).size(13.5).color(Color32::from_gray(200)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(c.value).size(13.5).strong().color(Color32::WHITE));
+                        let col = match c.good {
+                            Some(true) => GREEN,
+                            Some(false) => RED,
+                            None => Color32::from_gray(170),
+                        };
+                        let (r, _) = ui.allocate_exact_size(vec2(9.0, 8.0), Sense::hover());
+                        let tri = if c.up {
+                            vec![r.left_bottom(), r.center_top(), r.right_bottom()]
+                        } else {
+                            vec![r.left_top(), r.right_top(), r.center_bottom()]
+                        };
+                        ui.painter().add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
+                        ui.label(RichText::new(c.delta).size(13.5).color(col));
+                    });
+                });
+            }
+        });
+    }
+
+    /// Stats with the item fitted, against the same setup without it.
+    fn changes(&self, loadout: Loadout, setup: &Setup, f: &Focus) -> Vec<Change> {
+        let (mut with, mut without) = (setup.clone(), setup.clone());
+        match f {
+            Focus::Device { lvl, cat, opt } => {
+                with.equipment[*lvl][*cat] = *opt;
+                without.equipment[*lvl][*cat] = 0;
+            }
+            Focus::Provision(k) => {
+                without.provisions.retain(|x| x != k);
+                with.provisions = without.provisions.clone();
+                with.provisions.push(k.clone());
+            }
+            Focus::Consumable(k) => {
+                without.consumables.retain(|x| x != k);
+                with.consumables = without.consumables.clone();
+                with.consumables.push(k.clone());
+            }
+        }
+        let calc = |s: &Setup| {
+            let m = self.db.catalog.build(self.t, s);
+            self.t.stats(loadout, &m).map(|s| rows::rows(self.t, &s)).unwrap_or_default()
+        };
+        let before = calc(&without);
+        calc(&with)
+            .into_iter()
+            // the per-terrain rows repeat a change already listed
+            .filter(|r| !["pw_", "trav_med", "trav_soft", "terr_", "pen500"].iter().any(|p| r.id.starts_with(p)))
+            .filter_map(|r| {
+                let d = r.value - before.iter().find(|b| b.id == r.id)?.value;
+                let delta = format!("{:.*}", r.decimals, d.abs());
+                if delta.parse::<f64>().ok()? == 0.0 {
+                    return None;
+                }
+                let good = match r.better {
+                    Better::Higher => Some(d > 0.0),
+                    Better::Lower => Some(d < 0.0),
+                    Better::Neither => None,
+                };
+                Some(Change { label: r.label.trim().trim_start_matches("+ ").to_string(), value: r.text(), delta, up: d > 0.0, good })
+            })
+            .collect()
+    }
+}
+
+struct Change {
+    label: String,
+    value: String,
+    delta: String,
+    up: bool,
+    good: Option<bool>,
+}
+
+/// Small drawn marks for the three equipment columns.
+fn category_mark(ui: &Ui, c: egui::Pos2, kind: usize) {
+    let p = ui.painter();
+    let s = Stroke::new(1.5, Color32::from_gray(215));
+    match kind {
+        0 => {
+            p.circle_stroke(c, 5.0, s);
+            for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+                p.line_segment([c + d * 3.0, c + d * 8.0], s);
+            }
+        }
+        1 => {
+            let pts = [(-5.0, -6.0), (5.0, -6.0), (5.0, 1.5), (0.0, 7.0), (-5.0, 1.5)];
+            p.add(egui::Shape::closed_line(pts.iter().map(|(x, y)| c + vec2(*x, *y)).collect(), s));
+        }
+        _ => {
+            p.circle_stroke(c, 6.5, s);
+            p.line_segment([c + vec2(-1.5, 2.0), c + vec2(3.0, -3.0)], s);
+            p.circle_filled(c + vec2(-1.5, 2.0), 1.8, s.color);
+        }
+    }
+}
+
+/// Which modules and crew a tank has, how tough they are and how often a shell
+/// passing through one damages it. The client files hold no positions for them.
+pub fn internals(ui: &mut Ui, db: &Db, t: &Tank, l: Loadout) {
+    let (Some(tu), Some(en), Some(ch)) = (t.turrets.get(l.turret), t.engines.get(l.engine), t.chassis.get(l.chassis)) else { return };
+    let Some(gun) = tu.guns.get(l.gun) else { return };
+    ui.label(RichText::new("MODULES AND CREW").size(12.0).strong().color(Color32::WHITE));
+    egui::Grid::new("internals").num_columns(3).striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
+        ui.label("");
+        ui.weak("HP");
+        ui.weak("Chance");
+        ui.end_row();
+        let mut line = |name: &str, hp: f64, key: &str| {
+            ui.label(name);
+            ui.label(if hp > 0.0 { format!("{hp:.0}") } else { "-".into() });
+            ui.label(db.catalog.hit_chance.get(key).map(|c| format!("{:.0}%", c * 100.0)).unwrap_or("-".into()));
+            ui.end_row();
+        };
+        line("Ammo rack", t.ammo_hp, "ammoBay");
+        line("Engine", en.hp, "engine");
+        line("Fuel tank", t.fuel_hp, "fuelTank");
+        line("Gun", gun.hp, "gun");
+        line("Turret ring", tu.rotator_hp, "turretRotator");
+        line("Observation device", tu.optics_hp, "surveyingDevice");
+        line("Tracks", ch.hp, "leftTrack");
+        for c in &t.crew {
+            let key = match c.split(' ').next().unwrap_or("") {
+                "Commander" => "commander",
+                "Driver" => "driver",
+                "Gunner" => "gunner_1",
+                "Loader" => "loader_1",
+                _ => "",
+            };
+            line(c, 0.0, key);
+        }
+    });
+    ui.add_space(6.0);
+    ui.add(egui::Label::new(RichText::new("Chance = damage chance for a shell that passes through it. Where each one sits isn't in the game's files, so they can't be drawn on the model.").size(12.0).weak()).wrap());
+}
+
+/// Dark garage colours for the whole app.
+pub fn theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        let v = &mut s.visuals;
+        v.panel_fill = Color32::from_rgb(36, 41, 47);
+        v.window_fill = PANEL;
+        v.extreme_bg_color = DARK;
+        v.faint_bg_color = Color32::from_white_alpha(7);
+        v.weak_text_color = Some(Color32::from_rgb(156, 163, 170));
+        v.override_text_color = None;
+        v.widgets.noninteractive.fg_stroke.color = Color32::from_gray(214);
+        v.widgets.noninteractive.bg_stroke.color = Color32::from_white_alpha(22);
+        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(56, 63, 70);
+        v.widgets.inactive.fg_stroke.color = Color32::from_gray(222);
+        v.selection.bg_fill = Color32::from_rgb(150, 92, 0);
+        v.selection.stroke.color = Color32::WHITE;
+        v.hyperlink_color = ORANGE;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_slots_drop_the_oldest() {
+        let mut l = vec![];
+        for k in ["a", "b", "c", "d"] {
+            toggle(&mut l, k, 3);
+        }
+        assert_eq!(l, ["b", "c", "d"]);
+        toggle(&mut l, "c", 3);
+        assert_eq!(l, ["b", "d"]);
+        toggle(&mut l, "x", 0);
+        assert_eq!(l.len(), 2);
+    }
+}
