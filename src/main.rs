@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod armor;
+mod battles;
 mod credits;
 mod data;
 mod dava;
@@ -9,8 +10,11 @@ mod filters;
 mod garage;
 mod guide;
 mod icons;
+mod library;
+mod maps;
 mod mechanics;
 mod raster;
+mod replay;
 mod mods;
 mod rows;
 mod search;
@@ -55,6 +59,8 @@ enum Tab {
     Armor,
     Compare,
     Voices,
+    Replays,
+    Maps,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -98,6 +104,7 @@ struct App {
     voices: Option<voices::Voices>,
     focus: Option<garage::Focus>,
     guide: GuideState,
+    battles: battles::Battles,
 }
 
 /// The guide for the open tank, redone when the tank, its modules or the goal change.
@@ -215,6 +222,7 @@ impl App {
                 plates: vec![],
             },
             voices: None,
+            battles: battles::Battles::new(cc.storage.and_then(|s| s.get_string("replay_folder")).unwrap_or_default()),
             icons: Icons::new(&PathBuf::new()),
             focus: None,
             guide: GuideState {
@@ -279,6 +287,17 @@ impl App {
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("armor") {
                             self.tab = Tab::Armor;
                         }
+                        // replays:<map>:<seconds> or maps:<map>
+                        if let Ok(v) = std::env::var("BLITZKIT_DEMO_TAB") {
+                            let mut v = v.split(':');
+                            let tab = v.next().unwrap_or("");
+                            if let (true, Some(db)) = (tab == "replays" || tab == "maps", &self.db) {
+                                self.tab = if tab == "maps" { Tab::Maps } else { Tab::Replays };
+                                let map = v.next().unwrap_or("faust").to_string();
+                                let at = v.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                                self.battles.demo(db, &PathBuf::from(self.path.trim()), &map, at);
+                            }
+                        }
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("voices") {
                             self.tab = Tab::Voices;
                         }
@@ -304,6 +323,21 @@ impl App {
             if self.tab == Tab::Compare {
                 self.tab = Tab::Tankopedia;
             }
+        }
+    }
+
+    /// Replays are read only once one of their tabs is opened, or one is dropped in.
+    fn battles_update(&mut self, ctx: &egui::Context) {
+        if self.db.is_none() {
+            return;
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        for p in dropped.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wotbreplay"))) {
+            self.battles.drop_file(p);
+            self.tab = Tab::Replays;
+        }
+        if matches!(self.tab, Tab::Replays | Tab::Maps) {
+            self.battles.update(&PathBuf::from(self.path.trim()), ctx);
         }
     }
 
@@ -379,6 +413,7 @@ impl App {
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("install_path", self.path.clone());
+        storage.set_string("replay_folder", self.battles.folder.clone());
         storage.set_string("auto_fit", self.guide.auto_fit.to_string());
     }
 
@@ -386,6 +421,7 @@ impl eframe::App for App {
         self.poll_load();
         self.run_tour(ui.ctx());
         self.top_bar(ui);
+        self.battles_update(ui.ctx());
         if self.db.is_some() {
             self.side_list(ui);
         }
@@ -407,12 +443,22 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Armor, "Armor");
                 ui.selectable_value(&mut self.tab, Tab::Compare, format!("Compare ({})", self.compare.len()));
                 ui.selectable_value(&mut self.tab, Tab::Voices, "Crew voices");
+                ui.selectable_value(&mut self.tab, Tab::Replays, "Replays");
+                ui.selectable_value(&mut self.tab, Tab::Maps, "Maps");
             });
             ui.separator();
             match self.tab {
                 Tab::Tankopedia => self.tankopedia(ui),
                 Tab::Armor => self.armor_view(ui),
                 Tab::Compare => self.compare_view(ui),
+                Tab::Replays | Tab::Maps => {
+                    let Some(db) = &self.db else { return };
+                    if self.tab == Tab::Maps {
+                        self.battles.map_view(ui, db, &mut self.icons);
+                    } else {
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.battles.replay_view(ui, db, &mut self.icons));
+                    }
+                }
                 Tab::Voices => {
                     self.ensure_voices();
                     let tank = self.db.as_ref().zip(self.selected).map(|(db, i)| &db.tanks[i]);
@@ -577,6 +623,11 @@ impl App {
     fn side_list(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("list").default_size(300.0).show(ui, |ui| {
             let Some(db) = &self.db else { return };
+            match self.tab {
+                Tab::Replays => return self.battles.replay_list(ui, db),
+                Tab::Maps => return self.battles.map_list(ui, db),
+                _ => {}
+            }
             let top = db.tanks.iter().filter(|t| !t.hidden).map(|t| t.tier).max().unwrap_or(10);
             let before = self.sort.by;
             let did = self.filters.show(ui, &mut self.icons, &db.catalog, &mut self.sort, top);

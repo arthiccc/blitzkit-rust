@@ -77,6 +77,37 @@ impl Icons {
         self.sprite(ctx, path, points)
     }
 
+    /// The in-battle minimap, at full size. Its file name isn't fixed, so this takes
+    /// the biggest picture in the map's folder.
+    pub fn minimap(&mut self, ctx: &egui::Context, map: &str) -> Option<TextureHandle> {
+        let key = (format!("minimap/{map}"), 0);
+        if let Some(t) = self.textures.get(&key) {
+            return t.clone();
+        }
+        let root = "Gfx/UI/BattleScreenHUD/minimap";
+        // "rudniki_02" is a part of "rudniki" and may share its picture
+        let whole = map.trim_end_matches(char::is_numeric).trim_end_matches('_');
+        let mut found: Option<Bitmap> = None;
+        for m in [map, whole] {
+            for f in std::fs::read_dir(self.data.join(root).join(m)).into_iter().flatten().flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let Some(stem) = name.strip_suffix(".packed.webp.dvpl").or(name.strip_suffix(".txt.dvpl")) else { continue };
+                if let Some(b) = self.load(&format!("{root}/{m}/{stem}")) {
+                    let square = b.w.min(b.h) * 10 >= b.w.max(b.h) * 9;
+                    if square && b.w >= 64 && found.as_ref().is_none_or(|o| b.w > o.w) {
+                        found = Some(b);
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let tex = found.map(|b| ctx.load_texture(&key.0, ColorImage::from_rgba_unmultiplied([b.w, b.h], &b.px), egui::TextureOptions::LINEAR));
+        self.textures.insert(key, tex.clone());
+        tex
+    }
+
     fn sprite(&mut self, ctx: &egui::Context, path: &str, points: f32) -> Option<TextureHandle> {
         let size = (points * ctx.pixels_per_point()).round().max(1.0) as usize;
         let key = (path.to_string(), size);

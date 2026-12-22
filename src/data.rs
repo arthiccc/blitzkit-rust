@@ -589,6 +589,7 @@ pub struct Db {
     pub version: String,
     pub tanks: Vec<Tank>,
     pub catalog: Catalog,
+    pub maps: Vec<crate::maps::Map>,
     pub warnings: Vec<String>,
 }
 
@@ -693,6 +694,10 @@ impl Strings {
 
     fn has(&self, key: &str) -> bool {
         self.0.contains_key(key) || self.0.contains_key(key.trim_start_matches('#'))
+    }
+
+    pub fn find(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
     }
 
     pub fn get(&self, key: &str, fallback: &str) -> String {
@@ -808,7 +813,8 @@ pub fn load(install: &Path) -> Result<Db, String> {
     warnings.extend(cat_warn);
     catalog.mechanics = mechanics::texts(&strings, &tanks);
 
-    Ok(Db { version, tanks, catalog, warnings })
+    let maps = crate::maps::load(install, &strings);
+    Ok(Db { version, tanks, catalog, maps, warnings })
 }
 
 /// Turns each tank's "unlocks vehicle X" entries into parent/child links.
