@@ -5,56 +5,70 @@ use crate::data::Tank;
 use crate::mods::Mods;
 use crate::rows::{self, Better, Row};
 
-/// (row id, name, use the gun's best penetrating shell)
-pub type Stat = (&'static str, &'static str, bool);
+/// Which of the gun's shells a stat is for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shot {
+    First,
+    /// the one with the most penetration
+    Best,
+    /// HE or HESH
+    He,
+}
+use Shot::*;
+
+/// (row id, name, shell)
+pub type Stat = (&'static str, &'static str, Shot);
 
 /// The menu, by section.
 pub const MENU: [(&str, &[Stat]); 4] = [
     (
         "Firepower",
         &[
-            ("dpm", "DPM", false),
-            ("dpm", "DPM, premium shell", true),
-            ("damage", "Damage", false),
-            ("clip_damage", "Clip damage", false),
-            ("pen", "Penetration", false),
-            ("pen", "Penetration, premium shell", true),
-            ("reload", "Reload", false),
-            ("aim", "Aim time", false),
-            ("disp", "Dispersion", false),
-            ("disp_move", "Dispersion moving", false),
-            ("depression", "Gun depression", false),
-            ("elevation", "Gun elevation", false),
-            ("velocity", "Shell velocity", false),
-            ("caliber", "Caliber", false),
-            ("module", "Module damage", false),
-            ("ammo", "Shell capacity", false),
+            ("dpm", "DPM", First),
+            ("dpm", "DPM, premium shell", Best),
+            ("dpm", "DPM, HE", He),
+            ("damage", "Damage", First),
+            ("damage", "Damage, HE", He),
+            ("clip_damage", "Clip damage", First),
+            ("pen", "Penetration", First),
+            ("pen", "Penetration, premium shell", Best),
+            ("pen", "Penetration, HE", He),
+            ("reload", "Reload", First),
+            ("aim", "Aim time", First),
+            ("disp", "Dispersion", First),
+            ("disp_move", "Dispersion moving", First),
+            ("depression", "Gun depression", First),
+            ("elevation", "Gun elevation", First),
+            ("velocity", "Shell velocity", First),
+            ("caliber", "Caliber", First),
+            ("module", "Module damage", First),
+            ("ammo", "Shell capacity", First),
         ],
     ),
     (
         "Maneuverability",
         &[
-            ("speed", "Top speed", false),
-            ("reverse", "Reverse speed", false),
-            ("pw", "Power to weight", false),
-            ("power", "Engine power", false),
-            ("hull_trav", "Hull traverse", false),
-            ("turret_trav", "Turret traverse", false),
-            ("weight", "Weight", false),
+            ("speed", "Top speed", First),
+            ("reverse", "Reverse speed", First),
+            ("pw", "Power to weight", First),
+            ("power", "Engine power", First),
+            ("hull_trav", "Hull traverse", First),
+            ("turret_trav", "Turret traverse", First),
+            ("weight", "Weight", First),
         ],
     ),
     (
         "Survivability",
         &[
-            ("hp", "Health", false),
-            ("view", "View range", false),
-            ("camo_still", "Camo still", false),
-            ("camo_move", "Camo moving", false),
-            ("camo_shot", "Camo shooting", false),
-            ("fire", "Fire chance", false),
+            ("hp", "Health", First),
+            ("view", "View range", First),
+            ("camo_still", "Camo still", First),
+            ("camo_move", "Camo moving", First),
+            ("camo_shot", "Camo shooting", First),
+            ("fire", "Fire chance", First),
         ],
     ),
-    ("Economy", &[("credits", "Credit coefficient", false), ("enriched", "Credits enriched", false)]),
+    ("Economy", &[("credits", "Credit coefficient", First), ("enriched", "Credits enriched", First)]),
 ];
 
 /// What the list is sorted by, and every tank's number for it.
@@ -104,7 +118,7 @@ impl Sort {
 }
 
 /// (number, as text, lower is better) with top modules and no equipment.
-fn value(t: &Tank, (id, _, premium): Stat) -> Option<(f64, String, bool)> {
+fn value(t: &Tank, (id, _, shot): Stat) -> Option<(f64, String, bool)> {
     if id == "credits" || id == "enriched" {
         let Credits::Known { base, enriched, .. } = Credits::of(t) else { return None };
         let v = if id == "credits" { base } else { enriched };
@@ -112,8 +126,9 @@ fn value(t: &Tank, (id, _, premium): Stat) -> Option<(f64, String, bool)> {
     }
     let mut l = t.top_loadout();
     let gun = t.turrets.get(l.turret)?.guns.get(l.gun)?;
-    if premium {
-        l.shell = (0..gun.shells.len()).max_by(|a, b| gun.shells[*a].pen_near.total_cmp(&gun.shells[*b].pen_near))?;
+    let he = |k: &usize| shot != He || matches!(gun.shells[*k].kind.as_str(), "HIGH_EXPLOSIVE" | "ARMOR_PIERCING_HE");
+    if shot != First {
+        l.shell = (0..gun.shells.len()).filter(he).max_by(|a, b| gun.shells[*a].pen_near.total_cmp(&gun.shells[*b].pen_near))?;
     }
     let s = t.stats(l, &Mods::default())?;
     if id == "clip_damage" {
@@ -143,6 +158,7 @@ mod tests {
                 println!("{:<28} {} | {} | {}", by.1, show(v[0]), show(v[1]), show(v[2]));
                 let known = |i: &usize| s.values[*i].is_some();
                 let n = v.iter().filter(|i| known(i)).count();
+                println!("    {n} of {} tanks have it", db.tanks.len());
                 assert!(n > 50 && v[..n].iter().all(known), "{}", by.1);
                 let first = v[0];
                 s.flip = true;

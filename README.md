@@ -29,7 +29,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - find tanks by mechanic: concealment in movement, phantom crew, combat stabilization, tracer shells, reserve shell...
 - find tanks by their mad games + uprising skills
 - search that gets u: `e100` finds E 100, `skoda` finds Škoda, typos are ok. best match first, enter opens it
-- sort by any stat (dpm, pen, reload, speed, camo, credits...), std or premium shell, best or worst first. number shows next to each tank
+- sort by any stat (dpm, pen, reload, speed, camo, credits...), std, premium or HE shell, best or worst first. number shows next to each tank
 - one button clears everything, ur open tank stays open
 
 **tankopedia**
