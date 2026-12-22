@@ -27,6 +27,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 **filters**
 - icon tiles like the game's own tank filter: tier, class, tech tree/premium/collector, nation, single shot/autoloader/autoreloader
 - find tanks by their mad games + uprising skills
+- search that gets u: `e100` finds E 100, `skoda` finds Škoda, typos are ok. best match first, enter opens it
 - one button clears everything, ur open tank stays open
 
 **tankopedia**
@@ -46,6 +47,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - heatmap: armor the shell has to beat at that angle vs its pen. rotate and it updates
 - shoot it w/ its own gun or a typical light/medium/heavy/td of the tier, standard or premium ammo
 - "x% of hits go in from here" + a best angle button that turns the hull for u
+- hull down + face hug views: gun at its real max angle, camera where the enemy's gun is
 - toggle primary armor, spaced armor, gun
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom
 - pen or bounce view: green pens, red doesn't, magenta bounces, orange HE splash
@@ -81,7 +83,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 
 | | |
 |---|---|
-| rust | ~5,400 lines (no blanks/comments), 13 files |
+| rust | ~5,700 lines (no blanks/comments), 14 files |
 | `unsafe` | 0 |
 | direct deps | 6: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp |
 | crates in Cargo.lock | 431 (mostly egui + wgpu) |
@@ -90,7 +92,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
-| tests | 10 (6 run against a real game install) |
+| tests | 13 (6 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

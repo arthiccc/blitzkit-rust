@@ -73,6 +73,23 @@ pub struct Plate {
     pub spaced: bool,
 }
 
+/// Where the gun tilts, in the same space as the assembled plates.
+pub fn gun_pivot(t: &Tank, l: Loadout) -> Option<[f32; 3]> {
+    let (turret, chassis) = (t.turrets.get(l.turret)?, t.chassis.get(l.chassis)?);
+    Some(add(add(chassis.hull_position, t.turret_position), turret.gun_position))
+}
+
+/// Tilts the gun (and the mantlet on it) by `up` radians, negative is down.
+pub fn tilt_gun(plates: &mut [Plate], pivot: [f32; 3], up: f32) {
+    let (s, c) = up.sin_cos();
+    // the tank faces -Z, so turning -Z towards +Y lifts the barrel
+    let turn = |v: [f32; 3]| [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
+    for p in plates.iter_mut().filter(|p| p.part == Part::Gun) {
+        p.v = p.v.map(|v| add(turn(sub(v, pivot)), pivot));
+        p.normal = turn(p.normal);
+    }
+}
+
 /// The plates for one module setup, placed where the game puts them.
 pub fn assemble(raw: &RawModel, t: &Tank, l: Loadout, thickness_f: f32) -> Vec<Plate> {
     let (Some(turret), Some(chassis)) = (t.turrets.get(l.turret), t.chassis.get(l.chassis)) else {
@@ -229,6 +246,21 @@ pub fn normalize(a: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gun_tilts_the_right_way() {
+        let mut p = [Plate {
+            v: [[0.0, 2.0, -4.0]; 3],
+            normal: [0.0, 0.0, -1.0],
+            part: Part::Gun,
+            armor_id: 1,
+            thickness: 10.0,
+            spaced: false,
+        }];
+        tilt_gun(&mut p, [0.0, 2.0, 0.0], -10f32.to_radians());
+        // a 4 m barrel lowered 10 degrees: the muzzle drops 0.69 m and stays in front
+        assert!((p[0].v[0][1] - 1.305).abs() < 0.01 && p[0].v[0][2] < -3.9);
+    }
 
     /// BLITZ_PATH=... cargo test armor -- --nocapture
     #[test]

@@ -11,6 +11,7 @@ mod icons;
 mod raster;
 mod mods;
 mod rows;
+mod search;
 mod steam;
 
 use std::collections::HashMap;
@@ -112,7 +113,18 @@ enum Shooter {
     Typical(Class),
 }
 
+/// Fighting positions, seen from the enemy's gun.
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Pose {
+    None,
+    /// on a ridge with the gun all the way down, only the turret showing
+    HullDown,
+    /// nose to nose, gun all the way up
+    FaceHug,
+}
+
 struct ArmorView {
+    pose: Pose,
     /// collision meshes per tank index, loaded on first view
     raw: HashMap<usize, Result<armor::RawModel, String>>,
     cam: Option<raster::Camera>,
@@ -166,6 +178,7 @@ impl App {
             show_warnings: false,
             tour: None,
             armor: ArmorView {
+                pose: Pose::None,
                 raw: HashMap::new(),
                 cam: None,
                 cam_for: None,
@@ -530,18 +543,17 @@ impl App {
         egui::Panel::left("list").default_size(300.0).show(ui, |ui| {
             let Some(db) = &self.db else { return };
             let top = db.tanks.iter().filter(|t| !t.hidden).map(|t| t.tier).max().unwrap_or(10);
-            if self.filters.show(ui, &mut self.icons, &db.catalog, top) {
-                self.reveal = true;
-            }
+            let did = self.filters.show(ui, &mut self.icons, &db.catalog, top);
+            self.reveal |= did.cleared;
             ui.separator();
 
-            let rows: Vec<usize> = (0..db.tanks.len()).filter(|i| self.filters.matches(&db.tanks[*i], &db.catalog)).collect();
-            ui.label(RichText::new(format!("{} tanks", rows.len())).weak());
+            let rows: Vec<usize> = self.filters.pick(&db.tanks, &db.catalog);
+            ui.label(RichText::new(format!("{} {}", rows.len(), if rows.len() == 1 { "tank" } else { "tanks" })).weak());
             if rows.is_empty() {
                 ui.label("No tank matches all of these filters.");
             }
 
-            let mut clicked = None;
+            let mut clicked = if did.enter { rows.first().copied() } else { None };
             const ROW: f32 = 24.0;
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::vertical().auto_shrink(false);
@@ -549,6 +561,10 @@ impl App {
                 if let Some(at) = rows.iter().position(|i| self.selected == Some(*i)) {
                     area = area.vertical_scroll_offset((at as f32 * ROW - 160.0).max(0.0));
                 }
+            }
+            if did.typed {
+                // the best match is at the top
+                area = area.vertical_scroll_offset(0.0);
             }
             area.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for &i in &rows[range] {
@@ -945,6 +961,10 @@ impl App {
                 }
             }
         });
+        if av.cam_for != Some(i) {
+            av.pose = Pose::None;
+        }
+        let mut new_pose = None;
         let mut best_angle = false;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut av.mode, raster::ColorMode::Heat, "Heatmap").on_hover_text("Armor the shell has to beat at this angle");
@@ -959,19 +979,42 @@ impl App {
             // the tank faces -Z, so "front" puts the camera at yaw 180
             for (label, yaw, pitch) in [("Front", 180.0f32, 0.05f32), ("Side", 90.0, 0.05), ("Rear", 0.0, 0.05), ("Top", 180.0, 1.45), ("3/4", 215.0, 0.35)] {
                 if ui.button(label).clicked() {
+                    new_pose = Some(Pose::None);
                     if let Some(c) = &mut av.cam {
                         c.yaw = yaw.to_radians();
                         c.pitch = pitch;
                     }
                 }
             }
+            for (p, label, tip) in [
+                (Pose::HullDown, "Hull down", "On a ridge, gun all the way down, as the enemy sees you. Counts turret hits only."),
+                (Pose::FaceHug, "Face hug", "Nose to nose, gun all the way up"),
+            ] {
+                if ui.selectable_label(av.pose == p, label).on_hover_text(tip).clicked() {
+                    new_pose = Some(if av.pose == p { Pose::None } else { p });
+                }
+            }
             best_angle = ui.button("★ Best angle").on_hover_text("Turns the hull to where the fewest of these shots go in").clicked();
         });
 
+        if best_angle {
+            new_pose = Some(Pose::None);
+        }
+        if let Some(p) = new_pose {
+            av.pose = p;
+        }
+
         // ---- geometry for this setup
-        let geo_key = format!("{i}:{}:{}:{}:{}:{}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun);
+        let pivot = armor::gun_pivot(t, self.loadout).unwrap_or([0.0, 2.0, 0.0]);
+        let gun_up = match av.pose {
+            Pose::None => 0.0,
+            Pose::HullDown => -stats.depression.to_radians() as f32,
+            Pose::FaceHug => stats.elevation.to_radians() as f32,
+        };
+        let geo_key = format!("{i}:{}:{}:{}:{}:{}:{gun_up}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun);
         if !av.drawn.starts_with(&format!("{geo_key}|")) {
             av.plates = armor::assemble(raw, t, self.loadout, m.armor_f as f32);
+            armor::tilt_gun(&mut av.plates, pivot, gun_up);
             if !av.show_gun {
                 av.plates.retain(|p| p.part != armor::Part::Gun);
             }
@@ -980,7 +1023,9 @@ impl App {
             ui.label("No armor plates found for this module setup.");
             return;
         }
-        if av.cam_for != Some(i) || av.cam.is_none() {
+        // a view button also brings the camera back to the middle of the tank
+        let recenter = new_pose == Some(Pose::None);
+        if av.cam_for != Some(i) || av.cam.is_none() || recenter {
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
             for p in &av.plates {
                 for v in p.v {
@@ -992,10 +1037,27 @@ impl App {
             }
             let center = armor::scale(armor::add(lo, hi), 0.5);
             let radius = armor::dot(armor::sub(hi, lo), armor::sub(hi, lo)).sqrt() / 2.0;
-            av.cam = Some(raster::Camera { yaw: 215f32.to_radians(), pitch: 0.3, dist: radius * 2.6, target: center, fov: 0.6 });
+            let (yaw, pitch) = match av.cam {
+                Some(c) if recenter => (c.yaw, c.pitch),
+                _ => (215f32.to_radians(), 0.3),
+            };
+            av.cam = Some(raster::Camera { yaw, pitch, dist: radius * 2.6, target: center, fov: 0.6 });
             av.cam_for = Some(i);
         }
 
+        match new_pose {
+            Some(Pose::HullDown) => {
+                // along the lowered barrel, so slightly from below
+                av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: gun_up, dist: 11.0, target: pivot, fov: 0.6 });
+            }
+            Some(Pose::FaceHug) => {
+                // level with the gun, a bit over 2 m off the nose
+                let nose = av.plates.iter().filter(|p| p.part == armor::Part::Hull).flat_map(|p| p.v).map(|v| v[2]).fold(0.0, f32::min);
+                let dist = (pivot[2] - nose + 2.2).max(5.0);
+                av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: 0.0, dist, target: pivot, fov: 0.75 });
+            }
+            _ => {}
+        }
         if best_angle {
             let (a, _) = guide::bounce_angle(&av.plates, &ss);
             if let Some(c) = &mut av.cam {
@@ -1029,12 +1091,13 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
         let key = format!(
-            "{geo_key}|{:.4} {:.4} {:.3}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
-            cam.yaw, cam.pitch, cam.dist, av.mode, av.layers, ss.pen, ss.caliber, ss.damage, ss.normalization
+            "{geo_key}|{:?}|{:.4} {:.4} {:.3}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
+            av.pose, cam.yaw, cam.pitch, cam.dist, av.mode, av.layers, ss.pen, ss.caliber, ss.damage, ss.normalization
         );
         if key != av.drawn || av.frame.is_none() {
             let frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.layers);
-            av.share = frame.through(&av.plates, &ss).0;
+            let (all, turret) = frame.through(&av.plates, &ss);
+            av.share = if av.pose == Pose::HullDown { turret } else { all };
             let opts = egui::TextureOptions::LINEAR;
             match &mut av.texture {
                 Some(tex) => tex.set(frame.image.clone(), opts),
@@ -1053,7 +1116,7 @@ impl App {
         if let Some(share) = av.share {
             let at = rect.min + egui::vec2(12.0, 8.0);
             p.text(at, egui::Align2::LEFT_TOP, format!("{:.0}%", share * 100.0), font(30.0), Color32::WHITE);
-            p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, "of hits go in from here", font(13.0), Color32::from_gray(190));
+            p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, if av.pose == Pose::HullDown { "of hits on the turret go in" } else { "of hits go in from here" }, font(13.0), Color32::from_gray(190));
         }
         p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", font(12.0), Color32::from_gray(130));
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));

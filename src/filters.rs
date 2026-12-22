@@ -6,6 +6,7 @@ use crate::data::{Class, GunType, Tank, nation_label, roman};
 use crate::garage::{GREEN, ORANGE};
 use crate::icons::Icons;
 use crate::mods::{Catalog, MODES};
+use crate::search;
 
 /// Same order as the game.
 const NATIONS: [&str; 9] = ["usa", "germany", "ussr", "uk", "japan", "china", "france", "european", "other"];
@@ -27,6 +28,15 @@ pub struct Filters {
     /// mode skills, a tank needs all of them
     skills: Vec<String>,
     show_hidden: bool,
+}
+
+/// What happened in the filters this frame.
+#[derive(Default)]
+pub struct Did {
+    pub cleared: bool,
+    pub typed: bool,
+    /// Enter in the search box: open the first result
+    pub enter: bool,
 }
 
 fn kind_index(t: &Tank) -> usize {
@@ -79,8 +89,22 @@ impl Filters {
                 return false;
             }
         }
-        let q = self.search.trim().to_lowercase();
-        q.is_empty() || t.name.to_lowercase().contains(&q) || t.key.to_lowercase().contains(&q)
+        search::score(&self.search, &t.name, &t.key).is_some()
+    }
+
+    /// The tanks to list, closest names first while searching.
+    pub fn pick(&self, tanks: &[Tank], cat: &Catalog) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..tanks.len()).filter(|i| self.matches(&tanks[*i], cat)).collect();
+        if !self.search.trim().is_empty() {
+            let score = |i: &usize| search::score(&self.search, &tanks[*i].name, &tanks[*i].key).unwrap_or(u32::MAX);
+            // typo guesses only when nothing fits as typed
+            if v.iter().any(|i| score(i) < 5) {
+                v.retain(|i| score(i) < 5);
+            }
+            // stable, so equal scores keep the tier order
+            v.sort_by_cached_key(score);
+        }
+        v
     }
 
     /// How many things are picked.
@@ -96,12 +120,17 @@ impl Filters {
             + self.show_hidden as usize
     }
 
-    /// Draws the filters. Returns true when they were just cleared.
-    pub fn show(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog, top_tier: u32) -> bool {
-        let mut cleared = false;
+    /// Draws the filters.
+    pub fn show(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog, top_tier: u32) -> Did {
+        let mut did = Did::default();
         ui.spacing_mut().item_spacing = vec2(3.0, 5.0);
         let width = ui.available_width();
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search tanks…").desired_width(width - 8.0));
+        let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search tanks… (Ctrl+F)").desired_width(width - 8.0));
+        did.typed = r.changed();
+        did.enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty();
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            r.request_focus();
+        }
 
         let tiers = top_tier.max(10);
         let w = tile_width(width, tiers as usize);
@@ -165,11 +194,11 @@ impl Filters {
                 let b = if n > 0 { egui::Button::new(text.color(Color32::BLACK)).fill(ORANGE) } else { egui::Button::new(text) };
                 if ui.add_enabled(n > 0, b).on_hover_text("Show every tank again. The open tank stays open.").clicked() {
                     *self = Filters::default();
-                    cleared = true;
+                    did.cleared = true;
                 }
             });
         });
-        cleared
+        did
     }
 
     fn skill_menu(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog) {
