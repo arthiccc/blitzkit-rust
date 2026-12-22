@@ -151,6 +151,54 @@ pub struct RearPitch {
     pub arc: f64,
 }
 
+/// Damage that depends on the distance to the target.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assault {
+    /// shell kinds it works with
+    pub kinds: Vec<String>,
+    /// (up to this many meters, damage factor), nearest first
+    pub ranges: Vec<(f64, f64)>,
+}
+
+impl Assault {
+    fn parse(n: Node) -> Option<Self> {
+        let mut ranges: Vec<(f64, f64)> =
+            child(n, "sectors").into_iter().flat_map(elems).filter_map(|s| Some((num(s, "distance")?, num(s, "factor")?))).collect();
+        ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let kinds = child_text(n, "kinds").unwrap_or("").split_whitespace().map(String::from).collect();
+        (!ranges.is_empty()).then_some(Assault { kinds, ranges })
+    }
+
+    pub fn works_with(&self, s: &Shell) -> bool {
+        self.kinds.is_empty() || self.kinds.contains(&s.kind)
+    }
+
+    /// Point blank and longest range factors.
+    pub fn best_and_worst(&self) -> (f64, f64) {
+        (self.ranges[0].1, self.ranges[self.ranges.len() - 1].1)
+    }
+
+    /// One line per range, with the damage of the gun's first shell it works with.
+    pub fn text(&self, shells: &[Shell]) -> String {
+        let shell = shells.iter().find(|s| self.works_with(s));
+        let mut kinds: Vec<&str> = shells.iter().filter(|s| self.works_with(s)).map(Shell::kind_short).collect();
+        kinds.dedup();
+        let mut out = format!("Damage depends on the distance: the closer, the more. {} only.", kinds.join(" and "));
+        let last = self.ranges.len() - 1;
+        for (k, (to, factor)) in self.ranges.iter().enumerate() {
+            let from = if k > 0 { self.ranges[k - 1].0 } else { 0.0 };
+            let range = match k {
+                0 => format!("{to:.0} m or less"),
+                k if k == last => format!("{from:.0} m or more"),
+                _ => format!("{from:.0} to {to:.0} m"),
+            };
+            let damage = shell.map(|s| format!(" = {:.0}", s.damage * factor)).unwrap_or_default();
+            out += &format!("\n• {range}: damage x {:.0}%{damage}", factor * 100.0);
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Gun {
     pub name: String,
@@ -169,6 +217,8 @@ pub struct Gun {
     pub weight: f64,
     pub invis_at_shot: f64,
     pub clip: Option<Clip>,
+    /// Assault Shells
+    pub assault: Option<Assault>,
     /// shells fired by one press
     pub burst: u32,
     pub tags: Vec<String>,
@@ -974,6 +1024,7 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         weight: mnum(v, s, "weight").unwrap_or(0.0),
         invis_at_shot: mnum(v, s, "invisibilityFactorAtShot").unwrap_or(1.0),
         clip,
+        assault: mchild(v, s, "extras").and_then(|e| child(e, "trayShell")).and_then(Assault::parse),
         burst: mpath(v, s, "burst", "count").unwrap_or(1.0) as u32,
         tags: mtext(v, s, "tags").unwrap_or("").split_whitespace().map(String::from).collect(),
         shells,

@@ -595,6 +595,8 @@ pub fn plan(db: &Db, i: usize, l: Loadout, goal: Goal, front: Option<Front>, gai
 fn role(c: &Ctx) -> &'static str {
     let turret_holds = c.front.is_some_and(|f| f.turret < 0.4) && !c.no_turret();
     match (c.t.class, c.s.gun_type) {
+        // its damage drops with distance
+        _ if c.s.gun.assault.is_some() => "Assault gun",
         (Class::TankDestroyer, _) if c.exposed() => "Sniper",
         (Class::TankDestroyer, _) => "Assault gun",
         (_, GunType::Clip | GunType::Autoreloader) => "Burst damage",
@@ -627,6 +629,14 @@ fn tips(c: &Ctx) -> Vec<String> {
         _ if f.reload >= 11.0 => format!("Peek, fire one {:.0} damage shot, back up. Hide for the {:.0} s reload.", f.damage, f.reload),
         _ => format!("One {:.0} damage shot every {:.1} s. Long fights suit you better than single peeks.", f.damage, f.reload),
     });
+
+    if let Some(a) = s.gun.assault.as_ref().filter(|a| s.shell.is_some_and(|x| a.works_with(x))) {
+        let (near, far) = a.best_and_worst();
+        out.push(format!(
+            "Get close: Assault Shells do {:.0} damage within {:.0} m, but only {:.0} past {:.0} m.",
+            f.damage * near, a.ranges[0].0, f.damage * far, a.ranges[a.ranges.len().saturating_sub(2)].0
+        ));
+    }
 
     if c.plan_has("tungstenTip") {
         let m = c.mods;

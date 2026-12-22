@@ -601,7 +601,7 @@ pub fn skill_card(ui: &mut Ui, db: &Db, t: &Tank, icons: &mut Icons, width: f32)
 }
 
 /// The tank's special mechanics in one line: icon and name, the text on hover.
-pub fn mechanics(ui: &mut Ui, db: &Db, t: &Tank, icons: &mut Icons) {
+pub fn mechanics(ui: &mut Ui, db: &Db, t: &Tank, l: Loadout, icons: &mut Icons) {
     let mine: Vec<_> = db.catalog.mechanics.iter().filter(|m| t.mechanics.contains(&m.key)).collect();
     if mine.is_empty() {
         return;
@@ -617,7 +617,17 @@ pub fn mechanics(ui: &mut Ui, db: &Db, t: &Tank, icons: &mut Icons) {
         ui.add(button.fill(Color32::from_rgb(30, 48, 48)).sense(Sense::hover())).on_hover_ui(|ui| {
             ui.set_max_width(340.0);
             ui.label(RichText::new(&m.name).size(15.0).color(Color32::WHITE));
-            if !m.description.is_empty() {
+            if m.key == "TrayShell" {
+                // the game's file has no text for it, but it has the numbers, per gun
+                let mounted = t.turrets.get(l.turret).and_then(|t| t.guns.get(l.gun)).filter(|g| g.assault.is_some());
+                let gun = mounted.or_else(|| t.turrets.iter().flat_map(|t| &t.guns).find(|g| g.assault.is_some()));
+                if let Some((g, a)) = gun.and_then(|g| Some((g, g.assault.as_ref()?))) {
+                    ui.label(a.text(&g.shells));
+                    if mounted.is_none() {
+                        ui.colored_label(ORANGE, format!("Only with the {}, which isn't mounted now.", g.name));
+                    }
+                }
+            } else if !m.description.is_empty() {
                 ui.label(&m.description);
             }
         });

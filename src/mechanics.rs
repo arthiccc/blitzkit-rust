@@ -12,7 +12,7 @@ const ALL: [(&str, &str, &str); 15] = [
     ("TripleShot", "triple-shot/icon_triple-shot", ""),
     ("ATGM", "atgm/icon_atgm", ""),
     ("ReserveAmmo", "reserve-ammo/icon_reserve_shell", ""),
-    ("TrayShell", "tray-shell/icon_tray-shell", "The game files have no text for this one."),
+    ("TrayShell", "tray-shell/icon_tray-shell", "Damage depends on the distance to the target: the closer, the more."),
     ("ImprovedDetection", "improved-detection/icon_tank-machanic_light", ""),
     ("ReducedSpotDuration", "reduced-spot-duration/icon_reduced-spot-duration", ""),
     ("LTCamo", "lt-camo/icon_lt-camo", ""),
@@ -67,7 +67,7 @@ pub fn find(key: &str, tier: u32, root: Node, turrets: &[Turret], camo: (f64, f6
         "ATGM" => guns().flat_map(|g| &g.shells).any(|s| s.guided),
         // an autoreloader whose empty magazine takes at least twice as long as its other shells
         "ReserveAmmo" => guns().any(|g| g.reloads.len() > 1 && g.reloads[0] >= 2.0 * g.reloads[1]),
-        "TrayShell" => extra("trayShell"),
+        "TrayShell" => guns().any(|g| g.assault.is_some()),
         "ImprovedDetection" => extra("improvedDetection"),
         "ReducedSpotDuration" => extra("alteredSpotDuration"),
         "LTCamo" => camo.0 > 0.0 && camo.0 == camo.1,
@@ -127,6 +127,20 @@ mod tests {
         check("G126_HWK_12", &["ImprovedDetection", "ReducedSpotDuration", "LTCamo"]);
         check("Oth85_Ghoul", &["WithoutCrew"]);
         check("Object263", &[]);
+        check("Pl29_NC_Wz_70T", &["TrayShell"]);
+        if let Some(t) = db.tanks.iter().find(|t| t.key == "Pl29_NC_Wz_70T") {
+            let g = &t.turrets[0].guns[0];
+            let a = g.assault.as_ref().unwrap();
+            assert_eq!(a.ranges, [(50.0, 1.4), (120.0, 1.2), (200.0, 1.0), (720.0, 0.8)]);
+            println!("{}", a.text(&g.shells));
+            assert!(a.text(&g.shells).contains("50 m or less: damage x 140% = 700"));
+            assert!(!a.works_with(g.shells.last().unwrap()));
+        }
+        for t in &db.tanks {
+            for g in t.turrets.iter().flat_map(|t| &t.guns).filter(|_| t.mechanics.contains(&"TrayShell")) {
+                println!("{} {} {}", t.name, g.name, g.assault.is_some());
+            }
+        }
         check("S16_Kranvagn", &[]);
         check("M103", &[]);
         check("R217_Object_Kust", &["ReserveAmmo"]);

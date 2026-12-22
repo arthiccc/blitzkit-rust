@@ -733,7 +733,7 @@ impl App {
                 if ui.small_button("Top").clicked() {
                     *l = t.top_loadout();
                 }
-                garage::mechanics(ui, db, t, &mut self.icons);
+                garage::mechanics(ui, db, t, *l, &mut self.icons);
             });
             l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
             let guns = &t.turrets[l.turret].guns;
