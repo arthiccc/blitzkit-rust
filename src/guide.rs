@@ -659,9 +659,9 @@ fn tips(c: &Ctx) -> Vec<String> {
     if let Some(b) = c.front.and_then(|f| f.block) {
         out.push(if b.works() {
             let saves = b.saves().map(|w| format!(", mostly on the {w}")).unwrap_or_default();
-            format!("Gun block while reloading: {}. The barrel stops {} of shells that hit it first{saves}.", b.pose(s.depression, s.elevation), pct(b.what.stops))
+            format!("Gun block while reloading: {}. Stops {} of pens that hit the barrel first{saves}.", b.pose(s.depression, s.elevation), pct(b.what.stops))
         } else {
-            format!("Don't count on gun blocking: the barrel takes {:.0} mm off a shell and rarely covers a spot where that's enough.", b.barrel_mm)
+            format!("Don't count on gun blocking, the barrel only takes {:.0} mm off a shell.", b.barrel_mm)
         });
     }
     if s.depression < 6.0 {

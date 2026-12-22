@@ -29,6 +29,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - find tanks by mechanic: concealment in movement, phantom crew, combat stabilization, tracer shells, reserve shell...
 - find tanks by their mad games + uprising skills
 - search that gets u: `e100` finds E 100, `skoda` finds Škoda, typos are ok. best match first, enter opens it
+- sort by any stat (dpm, pen, reload, speed, camo, credits...), std or premium shell, best or worst first. number shows next to each tank
 - one button clears everything, ur open tank stays open
 
 **tankopedia**
@@ -49,13 +50,19 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - shoot it w/ its own gun or a typical light/medium/heavy/td of the tier, standard or premium ammo
 - "x% of hits go in from here" + a best angle button that turns the hull for u
 - hull down + face hug views: gun at its real max angle, camera where the enemy's gun is
-- toggle primary armor, spaced armor, gun
+- **gun block**: the barrel's real hitbox, sliders for gun + turret, and the best block position for every tank. shows what the barrel stops from the enemy's view
+- toggle primary armor, spaced armor, mantlet, barrel
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom
 - pen or bounce view: green pens, red doesn't, magenta bounces, orange HE splash
 - hover any plate: thickness, angle, effective armor, 2/3 caliber rule, % to pen
 
 **compare**
 - up to 6 tanks side by side, best stat goes green
+
+**crew voices**
+- every crew line in the game, playable: 36 situations, ~150 clips per language
+- grouped by nation + country (polish crew for polish tanks, girls und panzer etc). ▶ Crew button on every tank page
+- read + decoded from ur own install, no sound files in this repo
 
 ## how
 
@@ -83,11 +90,24 @@ what it can't do:
 - tier VII and below: only 9 of 21 fit the list, so the app shows the base only when both agree
 - this is the coefficient, not the full credits per battle formula. that one is still unknown
 
+## how gun blocking works
+
+the barrel is its own piece w/ its own armor. from the game's rules file:
+
+- it takes a flat amount off the shell, angle doesn't matter: IS-7 60 mm, Vz. 55 100 mm, Sheridan 20 mm
+- the shell **doesn't stop there**, it flies on w/ less pen. so it only blocks if what's behind it can hold the rest
+- HE goes off on it. HEAT also loses half its pen per meter after it
+- 33% chance it damages ur gun
+
+that's why it feels random: same barrel, but over a thick plate it saves u and over a thin one it doesn't.
+
+the barrel shape comes from the tank's model, the one named piece w/o mantlet + decorations. the game keeps its own box around each gun, and on all 10 tanks checked it ends where that piece ends (3 cm off at worst). the server has the final say on hits, and the files also let shells bounce off barrels, which the app doesn't count.
+
 ## get it
 
 grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
 
-build urself: `cargo build --release`. or don't, github actions builds the exe on every push.
+build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, github actions builds the exe on every push.
 
 ## notes
 
@@ -103,16 +123,16 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 
 | | |
 |---|---|
-| rust | ~6,000 lines (no blanks/comments), 16 files |
+| rust | ~7,100 lines (no blanks/comments), 18 files |
 | `unsafe` | 0 |
-| direct deps | 6: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp |
-| crates in Cargo.lock | 431 (mostly egui + wgpu) |
+| direct deps | 9: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp, ww2ogg, lewton, rodio |
+| crates in Cargo.lock | 451 (mostly egui + wgpu) |
 | windows build | ~6.3 MB zipped, CI builds it every push |
-| formats decoded | dvpl, xml, yaml, sc2, scg, packed webp atlases |
+| formats decoded | dvpl, xml, yaml, sc2, scg, packed webp atlases, wwise bnk + wem |
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
-| tests | 17 (8 run against a real game install) |
+| tests | 22 (11 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

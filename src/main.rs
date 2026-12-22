@@ -16,6 +16,7 @@ mod rows;
 mod search;
 mod sort;
 mod steam;
+mod voices;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,6 +54,7 @@ enum Tab {
     Tankopedia,
     Armor,
     Compare,
+    Voices,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -92,6 +94,8 @@ struct App {
     tour: Option<Tour>,
     armor: ArmorView,
     icons: Icons,
+    /// loaded when first needed
+    voices: Option<voices::Voices>,
     focus: Option<garage::Focus>,
     guide: GuideState,
 }
@@ -210,6 +214,7 @@ impl App {
                 drawn: String::new(),
                 plates: vec![],
             },
+            voices: None,
             icons: Icons::new(&PathBuf::new()),
             focus: None,
             guide: GuideState {
@@ -274,6 +279,9 @@ impl App {
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("armor") {
                             self.tab = Tab::Armor;
                         }
+                        if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("voices") {
+                            self.tab = Tab::Voices;
+                        }
                         if std::env::var("BLITZKIT_DEMO_EQUIP").is_ok() {
                             self.setup.equipment = [[2, 1, 1], [1, 2, 1], [1, 2, 2]];
                             self.setup.provisions = vec!["hot_coffee".into(), "improved_fuel".into()];
@@ -296,6 +304,13 @@ impl App {
             if self.tab == Tab::Compare {
                 self.tab = Tab::Tankopedia;
             }
+        }
+    }
+
+    fn ensure_voices(&mut self) {
+        let install = PathBuf::from(self.path.trim());
+        if self.voices.as_ref().is_none_or(|v| !v.for_install(&install)) {
+            self.voices = Some(voices::Voices::load(&install));
         }
     }
 
@@ -391,12 +406,20 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Tankopedia, "Tankopedia");
                 ui.selectable_value(&mut self.tab, Tab::Armor, "Armor");
                 ui.selectable_value(&mut self.tab, Tab::Compare, format!("Compare ({})", self.compare.len()));
+                ui.selectable_value(&mut self.tab, Tab::Voices, "Crew voices");
             });
             ui.separator();
             match self.tab {
                 Tab::Tankopedia => self.tankopedia(ui),
                 Tab::Armor => self.armor_view(ui),
                 Tab::Compare => self.compare_view(ui),
+                Tab::Voices => {
+                    self.ensure_voices();
+                    let tank = self.db.as_ref().zip(self.selected).map(|(db, i)| &db.tanks[i]);
+                    if let Some(v) = &mut self.voices {
+                        v.show(ui, &mut self.icons, tank);
+                    }
+                }
             }
         });
     }
@@ -602,6 +625,7 @@ impl App {
         };
         self.ensure_peers();
         self.ensure_guide();
+        self.ensure_voices();
         let mut go_to = None;
 
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
@@ -624,6 +648,9 @@ impl App {
                     } else {
                         self.compare.push(i);
                     }
+                }
+                if let Some(v) = &mut self.voices {
+                    v.button(ui, t);
                 }
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing = egui::vec2(20.0, 4.0);

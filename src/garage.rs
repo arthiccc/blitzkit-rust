@@ -443,6 +443,7 @@ impl Page<'_> {
         };
         line(ui, "Good for its class:", GREEN, &plan.good);
         line(ui, "Weak for its class:", RED, &plan.bad);
+        ui.spacing_mut().item_spacing.y = 3.0;
         for tip in &plan.tips {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

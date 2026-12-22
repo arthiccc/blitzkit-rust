@@ -259,6 +259,8 @@ pub struct Chassis {
 #[derive(Clone, Debug)]
 pub struct Tank {
     pub nation: String,
+    /// country inside "european", e.g. poland
+    pub subnation: Option<String>,
     pub key: String,
     pub id: u32,
     pub name: String,
@@ -1122,6 +1124,7 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
 
     Some(Tank {
         nation: nation.to_string(),
+        subnation: child_text(root, "subnation").map(String::from),
         key: key.to_string(),
         id: num(entry, "id").unwrap_or(0.0) as u32,
         name: tank_name(entry, ctx.strings, key),
