@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod armor;
+mod credits;
 mod data;
 mod dava;
 mod dvpl;
@@ -8,6 +9,7 @@ mod filters;
 mod garage;
 mod guide;
 mod icons;
+mod mechanics;
 mod raster;
 mod mods;
 mod rows;
@@ -20,6 +22,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{self, Color32, RichText};
 
+use credits::Credits;
 use data::{Class, Db, Loadout, Tank, nation_label, roman};
 use filters::Filters;
 use icons::Icons;
@@ -617,7 +620,7 @@ impl App {
                     let format = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
                     job.append(&format!("{k}\n"), 0.0, format(12.0, ui.visuals().weak_text_color()));
                     job.append(&v, 0.0, format(14.0, ui.visuals().text_color()));
-                    ui.label(ui.fonts_mut(|f| f.layout_job(job)));
+                    ui.label(ui.fonts_mut(|f| f.layout_job(job)))
                 };
                 kv(ui, "Nation", nation_label(&t.nation));
                 kv(ui, "Class", t.class.label().into());
@@ -631,6 +634,8 @@ impl App {
                 if let Some(xp) = t.research_xp {
                     kv(ui, "Research XP", thousands(xp));
                 }
+                let c = Credits::of(t);
+                kv(ui, "Credit coefficient", c.text()).on_hover_text(c.note());
                 kv(ui, "ID", t.tank_id().map(|v| v.to_string()).unwrap_or_else(|| t.id.to_string()));
                 kv(ui, "Game name", t.key.clone());
                 kv(ui, "Crew", t.crew.join(", "));
@@ -688,6 +693,7 @@ impl App {
                 if ui.small_button("Top").clicked() {
                     *l = t.top_loadout();
                 }
+                garage::mechanics(ui, db, t, &mut self.icons);
             });
             l.gun = l.gun.min(t.turrets[l.turret].guns.len() - 1);
             let guns = &t.turrets[l.turret].guns;
@@ -843,6 +849,19 @@ impl App {
                             remove = Some(k);
                         }
                     });
+                }
+                ui.end_row();
+                ui.label(RichText::new("Credit coefficient").weak());
+                for t in &tanks {
+                    let c = Credits::of(t);
+                    ui.label(c.text()).on_hover_text(c.note());
+                }
+                ui.end_row();
+                ui.label(RichText::new("Mechanics").weak());
+                for t in &tanks {
+                    let names: Vec<&str> =
+                        db.catalog.mechanics.iter().filter(|m| t.mechanics.contains(&m.key)).map(|m| m.name.as_str()).collect();
+                    ui.label(if names.is_empty() { "-".to_string() } else { names.join("\n") });
                 }
                 ui.end_row();
                 for (id, label, better) in &order {

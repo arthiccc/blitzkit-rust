@@ -8,6 +8,7 @@ use roxmltree::{Document, Node};
 
 use crate::data::{Strings, Tank, child, child_text, elems, nums, text};
 use crate::dvpl;
+use crate::mechanics::Mechanic;
 
 /// Multipliers and additions applied on top of the base stats.
 #[derive(Clone, Debug)]
@@ -281,6 +282,8 @@ pub struct Catalog {
     pub skills: HashMap<String, Item>,
     /// combat role -> the skills it brings
     pub roles: HashMap<String, Vec<String>>,
+    /// tank mechanics, in display order
+    pub mechanics: Vec<Mechanic>,
 }
 
 /// Special modes where each tank has its own skills: (name in the files, name in game).

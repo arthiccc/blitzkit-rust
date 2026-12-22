@@ -14,6 +14,7 @@ use crate::rows::{self, Better};
 pub const ORANGE: Color32 = Color32::from_rgb(255, 166, 0);
 pub const GREEN: Color32 = Color32::from_rgb(52, 224, 32);
 pub const RED: Color32 = Color32::from_rgb(238, 82, 62);
+const MINT: Color32 = Color32::from_rgb(150, 225, 205);
 pub const PANEL: Color32 = Color32::from_rgb(29, 34, 40);
 const TILE: Color32 = Color32::from_rgb(66, 72, 78);
 const TILE_ON: Color32 = Color32::from_rgb(38, 82, 38);
@@ -568,6 +569,30 @@ pub fn skill_card(ui: &mut Ui, db: &Db, t: &Tank, icons: &mut Icons, width: f32)
                     });
                 }
             });
+        });
+    }
+}
+
+/// The tank's special mechanics in one line: icon and name, the text on hover.
+pub fn mechanics(ui: &mut Ui, db: &Db, t: &Tank, icons: &mut Icons) {
+    let mine: Vec<_> = db.catalog.mechanics.iter().filter(|m| t.mechanics.contains(&m.key)).collect();
+    if mine.is_empty() {
+        return;
+    }
+    ui.add_space(18.0);
+    ui.label(RichText::new("MECHANICS").size(12.0).strong().color(Color32::WHITE));
+    for m in mine {
+        let text = RichText::new(&m.name).size(13.0).color(MINT);
+        let button = match icons.picture(ui.ctx(), &m.icon, 18.0) {
+            Some(tex) => egui::Button::image_and_text((tex.id(), Vec2::splat(18.0)), text),
+            None => egui::Button::new(text),
+        };
+        ui.add(button.fill(Color32::from_rgb(30, 48, 48)).sense(Sense::hover())).on_hover_ui(|ui| {
+            ui.set_max_width(340.0);
+            ui.label(RichText::new(&m.name).size(15.0).color(Color32::WHITE));
+            if !m.description.is_empty() {
+                ui.label(&m.description);
+            }
         });
     }
 }

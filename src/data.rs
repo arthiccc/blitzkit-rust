@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use roxmltree::{Document, Node};
 
 use crate::dvpl;
+use crate::mechanics;
 use crate::mods::{self, Catalog, Mods};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -118,6 +119,8 @@ pub struct Shell {
     pub ricochet: f64,
     pub max_distance: f64,
     pub explosion_radius: f64,
+    /// steered by the player after firing
+    pub guided: bool,
 }
 
 impl Shell {
@@ -166,6 +169,8 @@ pub struct Gun {
     pub weight: f64,
     pub invis_at_shot: f64,
     pub clip: Option<Clip>,
+    /// shells fired by one press
+    pub burst: u32,
     pub tags: Vec<String>,
     pub shells: Vec<Shell>,
     pub armor: ArmorMap,
@@ -287,6 +292,10 @@ pub struct Tank {
     pub speed_backward: f64,
     pub camo_still: f64,
     pub camo_moving: f64,
+    /// credit coefficient after enrichment / before, 0 when it can't be enriched
+    pub enrichment_boost: f64,
+    /// keys of the tank's special mechanics
+    pub mechanics: Vec<&'static str>,
     pub turrets: Vec<Turret>,
     pub engines: Vec<Engine>,
     pub chassis: Vec<Chassis>,
@@ -434,15 +443,18 @@ impl Tank {
             _ => reloads.first().copied().unwrap_or(0.0) * clip_reload_f,
         };
         let intra_clip = match (gun_type, gun.clip) {
-            (GunType::Clip, Some(c)) => Some(60.0 / c.rate.max(1.0)),
+            (GunType::Clip | GunType::Autoreloader, Some(c)) => Some(60.0 / c.rate.max(1.0)),
             _ => None,
         };
 
         let damage = shell.map(|s| s.damage).unwrap_or(0.0) * m.damage_f;
         let dpm = match (gun_type, gun.clip) {
             (GunType::Autoreloader, _) => {
-                let cycle: f64 = reloads.iter().sum();
-                damage * reloads.len() as f64 * 60.0 / cycle.max(0.01)
+                // long fights: keep firing the shell that comes back fastest.
+                // It can't be the first one unless the magazine is empty.
+                let gap = intra_clip.unwrap_or(0.0);
+                let cycle = reloads.iter().enumerate().map(|(k, r)| if k > 0 { r + gap } else { *r }).fold(f64::MAX, f64::min);
+                damage * 60.0 / cycle.max(0.01)
             }
             (GunType::Clip, Some(c)) => {
                 let intra = (c.count - 1) as f64 * 60.0 / c.rate.max(1.0);
@@ -625,6 +637,10 @@ impl Strings {
         Strings(HashMap::new())
     }
 
+    fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key) || self.0.contains_key(key.trim_start_matches('#'))
+    }
+
     pub fn get(&self, key: &str, fallback: &str) -> String {
         if let Some(v) = self.0.get(key) {
             return v.clone();
@@ -635,6 +651,9 @@ impl Strings {
         }
         if key.ends_with("tungstentip/name") {
             return "Tungsten Rounds".into();
+        }
+        if key.starts_with("TankMechanics/") {
+            return fallback.to_string();
         }
         let tail = key.rsplit(':').next().unwrap_or(fallback);
         // a few items have no text in the files: "provisions/headOfCheese/Name" -> "Head of cheese"
@@ -731,8 +750,9 @@ pub fn load(install: &Path) -> Result<Db, String> {
     });
     link_tech_tree(&mut tanks);
 
-    let (catalog, cat_warn) = mods::load_catalog(&vehicles_dir(install).join("common"), &strings);
+    let (mut catalog, cat_warn) = mods::load_catalog(&vehicles_dir(install).join("common"), &strings);
     warnings.extend(cat_warn);
+    catalog.mechanics = mechanics::texts(&strings, &tanks);
 
     Ok(Db { version, tanks, catalog, warnings })
 }
@@ -880,6 +900,7 @@ fn parse_shell(s: Node, strings: &Strings) -> Shell {
         ricochet: num(s, "ricochetAngle").unwrap_or(90.0),
         max_distance: num(s, "maxDistance").unwrap_or(0.0),
         explosion_radius: num(s, "explosionRadius").unwrap_or(0.0),
+        guided: child_text(s, "isATGM") == Some("true"),
     }
 }
 
@@ -900,7 +921,10 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         count: num(c, "count").unwrap_or(1.0) as u32,
         rate: num(c, "rate").unwrap_or(60.0),
     });
-    let mut reloads = nums(mtext(v, s, "reloadTime").unwrap_or("0"));
+    // autoreloaders have a time per shell, the first one is for an empty magazine
+    let pump = mtext(v, s, "pumpGunMode") == Some("true");
+    let times = if pump { mtext(v, s, "pumpGunReloadTimes") } else { None };
+    let mut reloads = nums(times.or(mtext(v, s, "reloadTime")).unwrap_or("0"));
     if reloads.is_empty() {
         reloads.push(0.0);
     }
@@ -946,6 +970,7 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         weight: mnum(v, s, "weight").unwrap_or(0.0),
         invis_at_shot: mnum(v, s, "invisibilityFactorAtShot").unwrap_or(1.0),
         clip,
+        burst: mpath(v, s, "burst", "count").unwrap_or(1.0) as u32,
         tags: mtext(v, s, "tags").unwrap_or("").split_whitespace().map(String::from).collect(),
         shells,
         armor: parse_armor(mchild(v, s, "armor")),
@@ -953,6 +978,19 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         yaw: mtext(v, s, "turretYawLimits").map(nums).filter(|y| y.len() == 2).map(|y| y[1] - y[0]).unwrap_or(360.0),
         model_id: model_number(mchild(v, s, "models")),
     }
+}
+
+/// The full name, or the short one, or the key without its "Oth85_" part.
+fn tank_name(entry: Node, strings: &Strings, key: &str) -> String {
+    ["userString", "shortUserString"]
+        .iter()
+        .filter_map(|tag| child_text(entry, tag))
+        .find(|k| strings.has(k))
+        .map(|k| strings.get(k, key))
+        .unwrap_or_else(|| {
+            let rest = key.split_once('_').filter(|(a, _)| a.ends_with(|c: char| c.is_ascii_digit())).map(|(_, b)| b);
+            rest.unwrap_or(key).replace('_', " ")
+        })
 }
 
 fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Option<Tank> {
@@ -976,7 +1014,9 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
 
     let hull = child(root, "hull")?;
     let speed = child(root, "speedLimits");
-    let camo = child(root, "invisibility");
+    let camo = |tag| child(root, "invisibility").and_then(|c| num(c, tag)).unwrap_or(0.0);
+    let (camo_still, camo_moving) = (camo("still"), camo("moving"));
+    let tier = num(entry, "level").unwrap_or(0.0) as u32;
 
     let turrets: Vec<Turret> = elems(child(root, "turrets0")?)
         .map(|t| {
@@ -1081,8 +1121,8 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         nation: nation.to_string(),
         key: key.to_string(),
         id: num(entry, "id").unwrap_or(0.0) as u32,
-        name: name_of(entry, None, ctx.strings, key),
-        tier: num(entry, "level").unwrap_or(0.0) as u32,
+        name: tank_name(entry, ctx.strings, key),
+        tier,
         class,
         premium: price_gold,
         collector: has("collectible"),
@@ -1113,8 +1153,10 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         other_weight: first("fuelTanks", &ctx.fuel, "weight") + first("radios", &ctx.radios, "weight"),
         speed_forward: speed.and_then(|s| num(s, "forward")).unwrap_or(0.0),
         speed_backward: speed.and_then(|s| num(s, "backward")).unwrap_or(0.0),
-        camo_still: camo.and_then(|c| num(c, "still")).unwrap_or(0.0),
-        camo_moving: camo.and_then(|c| num(c, "moving")).unwrap_or(0.0),
+        camo_still,
+        camo_moving,
+        enrichment_boost: num(root, "enrichmentBoost").unwrap_or(0.0),
+        mechanics: mechanics::find(key, tier, root, &turrets, (camo_moving, camo_still)),
         turrets,
         engines,
         chassis,

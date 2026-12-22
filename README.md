@@ -26,19 +26,21 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 
 **filters**
 - icon tiles like the game's own tank filter: tier, class, tech tree/premium/collector, nation, single shot/autoloader/autoreloader
+- find tanks by mechanic: concealment in movement, phantom crew, combat stabilization, tracer shells, reserve shell...
 - find tanks by their mad games + uprising skills
 - search that gets u: `e100` finds E 100, `skoda` finds Škoda, typos are ok. best match first, enter opens it
 - one button clears everything, ur open tank stays open
 
 **tankopedia**
-- mode skills on every tank page
+- mode skills + tank mechanics on every tank page, hover for the game's own text
+- **credit coefficient** of tech tree tanks, before + after enrichment (how: below)
 - price, sell price, research xp, tank id, full tech tree line w/ total xp + credits
 - any module combo, any shell, stock/top in one click
 - garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes
 - **best setup** for every tank: full equipment/provisions/consumables, 3 goals (all-round, damage, survival), one click or auto. every pick says why
 - short guide per tank: how to trade, hull-down or not, best hull angle, which shell when
 - whole page fits on a 1080p screen, no scrolling
-- dpm, alpha, pen (+ @500m), reload, clip/autoreloader, aim, disp + every penalty, gun dep/elev + rear
+- dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
 - every stat ranked vs same tier + class, same tier, or all tanks
 - armor angle calc for ur shell
@@ -64,6 +66,24 @@ blitz folder -> .dvpl -> crc check + lz4 -> xml/yaml -> rust -> egui
 
 every `.dvpl` ends w/ a 20 byte footer (orig size, packed size, crc32, type, "DVPL"). cut it, decompress, it's plain xml. 3d models are DAVA `.sc2`/`.scg`, reader ported from blitzkit. one thread per nation.
 
+## the credit coefficient thing
+
+wg never shows it and it's not in the game files. but there's a number called `enrichmentBoost`, only on tanks u can enrich. turns out it's
+
+```
+enriched % / base %   (rounded to 4 decimals, both whole numbers)
+```
+
+IS-7 says 1.6625. in the usual tier X range the only whole percent that gives that is **80% -> 133%**. Maus 1.4719 = 89 -> 131. IS-4 1.6265 = 83 -> 135.
+
+checked on 77 tier VIII-X tanks vs a [player measured list](https://steamcommunity.com/sharedfiles/filedetails/?id=3632935990): 76 fit, luck would give ~7. on 56 of them only one number is possible, and it was the measured one 56/56.
+
+what it can't do:
+- premium, collector + reward tanks can't be enriched = no number in the files, app says so
+- round ratios like 1.6 fit a few bases. measured list picks one, if it's not on there the app shows all options on hover
+- tier VII and below: only 9 of 21 fit the list, so the app shows the base only when both agree
+- this is the coefficient, not the full credits per battle formula. that one is still unknown
+
 ## get it
 
 grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
@@ -76,14 +96,15 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 - numbers = base game values + whatever equipment/provisions/consumables u pick
 - numbers assume a 100% crew, food + vents count. crew skills not in yet, so garage numbers can be ~1% off
 - module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead
-- autoreloader dpm = avg of its per-shell reloads
+- autoreloader dpm = long fight, always firing the shell that comes back fastest
+- mechanics aren't listed per tank in the files, so each one is found by the data behind it. track regenerator + werewolf defense have no data, those 2 are set by name. low tier autocannons that fire 2 per press count as double shot
 - game data belongs to wargaming. none of it is in this repo, the app only reads ur own install
 
 ## nerd stats
 
 | | |
 |---|---|
-| rust | ~5,700 lines (no blanks/comments), 14 files |
+| rust | ~6,000 lines (no blanks/comments), 16 files |
 | `unsafe` | 0 |
 | direct deps | 6: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp |
 | crates in Cargo.lock | 431 (mostly egui + wgpu) |
@@ -92,7 +113,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
-| tests | 13 (6 run against a real game install) |
+| tests | 16 (7 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

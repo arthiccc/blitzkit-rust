@@ -65,6 +65,14 @@ pub fn rows(t: &Tank, s: &Stats) -> Vec<Row> {
         }
         GunType::Autoreloader => {
             push(Firepower, "reload", "Avg reload", s.reload, 2, " s", Lower, false);
+            let ids = ["shell1", "shell2", "shell3", "shell4", "shell5", "shell6"];
+            let labels = ["from empty", "shell 2", "shell 3", "shell 4", "shell 5", "shell 6"];
+            for (k, r) in s.reloads.iter().enumerate().take(6) {
+                push(Firepower, ids[k], labels[k], *r, 2, " s", Lower, true);
+            }
+            if let Some(i) = s.intra_clip {
+                push(Firepower, "intra", "Between shells", i, 2, " s", Lower, true);
+            }
             push(Firepower, "clip", "Shells per clip", s.reloads.len() as f64, 0, "", Higher, true);
         }
     }

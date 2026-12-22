@@ -27,6 +27,8 @@ pub struct Filters {
     guns: [bool; 3],
     /// mode skills, a tank needs all of them
     skills: Vec<String>,
+    /// tank mechanics, a tank needs all of them
+    mechanics: Vec<&'static str>,
     show_hidden: bool,
 }
 
@@ -89,6 +91,9 @@ impl Filters {
                 return false;
             }
         }
+        if !self.mechanics.iter().all(|m| t.mechanics.contains(m)) {
+            return false;
+        }
         search::score(&self.search, &t.name, &t.key).is_some()
     }
 
@@ -116,6 +121,7 @@ impl Filters {
             + n(&self.guns)
             + self.nations.len()
             + self.skills.len()
+            + self.mechanics.len()
             + !self.search.trim().is_empty() as usize
             + self.show_hidden as usize
     }
@@ -178,10 +184,18 @@ impl Filters {
                 let r = tile(ui, vec2(40.0, 28.0), &mut self.guns[k], g.label());
                 gun_mark(ui, r.rect.center(), *g);
             }
-            ui.add_space(8.0);
+            ui.add_space(2.0);
+            // tight, so a count like "(1)" still fits without widening the panel
+            ui.spacing_mut().button_padding.x = 1.0;
+            let size = vec2(((ui.available_width() - 3.0) / 2.0).floor(), 28.0);
+            let text = if self.mechanics.is_empty() { "Mechanics".to_string() } else { format!("Mechanics ({})", self.mechanics.len()) };
+            let config = || egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            egui::containers::menu::MenuButton::from_button(egui::Button::new(RichText::new(text).size(11.5)).min_size(size))
+                .config(config())
+                .ui(ui, |ui| self.mechanic_menu(ui, icons, cat));
             let text = if self.skills.is_empty() { "Mode skills".to_string() } else { format!("Mode skills ({})", self.skills.len()) };
-            egui::containers::menu::MenuButton::from_button(egui::Button::new(text).min_size(vec2(ui.available_width(), 28.0)))
-                .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+            egui::containers::menu::MenuButton::from_button(egui::Button::new(RichText::new(text).size(11.5)).min_size(size))
+                .config(config())
                 .ui(ui, |ui| self.skill_menu(ui, icons, cat));
         });
 
@@ -199,6 +213,30 @@ impl Filters {
             });
         });
         did
+    }
+
+    fn mechanic_menu(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog) {
+        ui.set_min_width(230.0);
+        ui.weak("Tanks that have all the picked mechanics");
+        for m in cat.mechanics.iter().filter(|m| m.tanks > 0) {
+            let mut on = self.mechanics.contains(&m.key);
+            ui.horizontal(|ui| {
+                if let Some(t) = icons.picture(ui.ctx(), &m.icon, 22.0) {
+                    ui.image((t.id(), Vec2::splat(22.0)));
+                }
+                let mut r = ui.toggle_value(&mut on, format!("{} ({})", m.name, m.tanks));
+                if !m.description.is_empty() {
+                    r = r.on_hover_text(&m.description);
+                }
+                if r.clicked() {
+                    if on {
+                        self.mechanics.push(m.key);
+                    } else {
+                        self.mechanics.retain(|k| *k != m.key);
+                    }
+                }
+            });
+        }
     }
 
     fn skill_menu(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog) {
