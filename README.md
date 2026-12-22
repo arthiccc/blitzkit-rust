@@ -64,6 +64,22 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - grouped by nation + country (polish crew for polish tanks, girls und panzer etc). ▶ Crew button on every tank page
 - read + decoded from ur own install, no sound files in this repo
 
+**replays**
+- finds ur replays by itself (or drop a `.wotbreplay` on the window). the game's own 32 demo replays are in there too
+- watch the battle from above: every tank, turret, shot, hit, kill + hp, 1x to 8x. timeline marks who died when
+- both teams w/ hp, damage, kills at any second. click a tank for its whole path
+- battle report: damage, assist, blocked, hits, pens, bounces, xp, credits
+
+**maps**
+- every map w/ starting spots
+- heatmaps from ur own replays: damage dealt from, damage taken, shots, where tanks go, deaths. for u, allies, enemies, by class
+- all local, nothing gets uploaded
+
+**phone** (android, preview)
+- same app, one page at a time, pinch to zoom the armor
+- press **For phone** on the pc, copy `blitzkit-phone.zip` over usb into `Android/data/io.github.arthiccc.blitzkit/files`, open the app. again after each patch
+- no crew voices, no barrel in the armor tab (would be hundreds of MB)
+
 ## how
 
 ```
@@ -105,7 +121,7 @@ the barrel shape comes from the tank's model, the one named piece w/o mantlet + 
 
 ## get it
 
-grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
+grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically. android: `blitzkit-rust.apk` from the `android` run.
 
 build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, github actions builds the exe on every push.
 
@@ -117,22 +133,27 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 - module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead
 - autoreloader dpm = long fight, always firing the shell that comes back fastest
 - mechanics aren't listed per tank in the files, so each one is found by the data behind it. track regenerator + werewolf defense have no data, those 2 are set by name. low tier autocannons that fire 2 per press count as double shot
+- replays: format worked out from the game's own demo replays (11.22), 32/32 read. older versions may not play back
+- a replay only knows what ur team saw, so unspotted enemies sit still, faded. xp, credits, assist + blocked come from the result file inside the replay
+- result files are read after published notes, tested on a made-up one, not a real one yet
+- how much ground a minimap covers isn't in the files. measured on 2 maps by laying tank tracks over the roads, the rest use the average, so spots can be off by ~15 m near the edges
+- the android app builds but hasn't been tried on a real phone yet
 - game data belongs to wargaming. none of it is in this repo, the app only reads ur own install
 
 ## nerd stats
 
 | | |
 |---|---|
-| rust | ~7,100 lines (no blanks/comments), 18 files |
+| rust | ~9,400 lines (no blanks/comments), 25 files |
 | `unsafe` | 0 |
-| direct deps | 9: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp, ww2ogg, lewton, rodio |
+| direct deps | 10: eframe, lz4_flex, miniz_oxide, roxmltree, serde_json, crc32fast, image-webp, ww2ogg, lewton, rodio |
 | crates in Cargo.lock | 451 (mostly egui + wgpu) |
 | windows build | ~6.3 MB zipped, CI builds it every push |
-| formats decoded | dvpl, xml, yaml, sc2, scg, packed webp atlases, wwise bnk + wem |
+| formats decoded | dvpl, xml, yaml, sc2, scg, packed webp atlases, wwise bnk + wem, wotbreplay |
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
-| tests | 22 (11 run against a real game install) |
+| tests | 34 (most run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

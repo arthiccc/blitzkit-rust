@@ -32,8 +32,8 @@ impl Map {
     }
 
     /// Metres from the center of the minimap to its edge. The files don't say, so
-    /// this comes from laying recorded tank tracks over the roads: about the same
-    /// everywhere, and measured for the maps listed.
+    /// this comes from laying recorded tank tracks over the roads: measured for the
+    /// maps listed, the average for the rest (off by up to about 6%).
     pub fn half(key: &str) -> f32 {
         match key {
             "faust" => 252.0,
