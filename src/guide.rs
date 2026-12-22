@@ -60,9 +60,6 @@ pub struct GunBlock {
     pub turn: f32,
     pub gun_only: bool,
     pub barrel_mm: f64,
-    /// share of shots going in with the gun straight at the enemy, and here
-    pub before: f64,
-    pub after: f64,
     pub what: raster::Block,
 }
 
@@ -125,14 +122,14 @@ pub fn gun_block(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell, armor_f: f
         (f.through(&p, s).0.unwrap_or(1.0), f.block(&p, s))
     };
     let (before, what) = try_at(0.0, 0.0);
-    let mut best = GunBlock { up: 0.0, turn: 0.0, gun_only: gun_only(t, l), barrel_mm: gun.barrel, before, after: before, what };
+    let mut best = GunBlock { up: 0.0, turn: 0.0, gun_only: gun_only(t, l), barrel_mm: gun.barrel, what };
     for u in [0.0, -down, -down / 2.0, up / 2.0, up] {
         for k in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0] {
             let turn = side * k / 3.0;
             let (after, what) = try_at(u, turn);
             // a small gain isn't worth a stranger position
             if what.saved > best.what.saved * 1.1 + 0.001 && after < before + 0.01 {
-                best = GunBlock { up: u, turn, after, what, ..best };
+                best = GunBlock { up: u, turn, what, ..best };
             }
         }
     }

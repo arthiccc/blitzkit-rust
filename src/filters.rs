@@ -7,6 +7,7 @@ use crate::garage::{GREEN, ORANGE};
 use crate::icons::Icons;
 use crate::mods::{Catalog, MODES};
 use crate::search;
+use crate::sort::{MENU, Sort};
 
 /// Same order as the game.
 const NATIONS: [&str; 9] = ["usa", "germany", "ussr", "uk", "japan", "china", "france", "european", "other"];
@@ -39,6 +40,8 @@ pub struct Did {
     pub typed: bool,
     /// Enter in the search box: open the first result
     pub enter: bool,
+    /// the order changed: back to the top
+    pub sorted: bool,
 }
 
 fn kind_index(t: &Tank) -> usize {
@@ -127,7 +130,7 @@ impl Filters {
     }
 
     /// Draws the filters.
-    pub fn show(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog, top_tier: u32) -> Did {
+    pub fn show(&mut self, ui: &mut Ui, icons: &mut Icons, cat: &Catalog, sort: &mut Sort, top_tier: u32) -> Did {
         let mut did = Did::default();
         ui.spacing_mut().item_spacing = vec2(3.0, 5.0);
         let width = ui.available_width();
@@ -200,6 +203,22 @@ impl Filters {
         });
 
         ui.horizontal(|ui| {
+            let text = match sort.by {
+                Some(by) => format!("Sort: {}", by.1),
+                None => "Sort by stat".into(),
+            };
+            let text = RichText::new(text).size(12.5);
+            let button = egui::Button::new(if sort.by.is_some() { text.color(GREEN) } else { text });
+            let wide = ui.available_width() - 34.0;
+            egui::containers::menu::MenuButton::from_button(button.min_size(vec2(wide, 26.0))).ui(ui, |ui| sort_menu(ui, sort));
+            let (arrow, tip) = if sort.flip { ("▲", "Worst first") } else { ("▼", "Best first") };
+            if ui.add_enabled(sort.by.is_some(), egui::Button::new(arrow).min_size(vec2(30.0, 26.0))).on_hover_text(tip).clicked() {
+                sort.flip = !sort.flip;
+                did.sorted = true;
+            }
+        });
+
+        ui.horizontal(|ui| {
             ui.checkbox(&mut self.show_hidden, RichText::new("Test / removed tanks").size(12.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = self.count();
@@ -261,6 +280,26 @@ impl Filters {
                 });
             }
         }
+    }
+}
+
+fn sort_menu(ui: &mut Ui, sort: &mut Sort) {
+    ui.set_min_width(170.0);
+    if ui.selectable_label(sort.by.is_none(), "Tier and name").clicked() {
+        *sort = Sort::default();
+    }
+    for (title, stats) in MENU {
+        let picked = stats.iter().any(|s| sort.by == Some(*s));
+        let title = if picked { RichText::new(title).color(GREEN) } else { RichText::new(title) };
+        ui.menu_button(title, |ui| {
+            ui.set_min_width(190.0);
+            for s in stats {
+                if ui.selectable_label(sort.by == Some(*s), s.1).clicked() {
+                    *sort = Sort::by(*s);
+                    ui.close();
+                }
+            }
+        });
     }
 }
 

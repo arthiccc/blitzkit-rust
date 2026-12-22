@@ -14,6 +14,7 @@ mod raster;
 mod mods;
 mod rows;
 mod search;
+mod sort;
 mod steam;
 
 use std::collections::HashMap;
@@ -74,6 +75,7 @@ struct App {
     error: Option<String>,
 
     filters: Filters,
+    sort: sort::Sort,
     /// scroll the list to the open tank on the next frame
     reveal: bool,
 
@@ -177,6 +179,7 @@ impl App {
             loading: None,
             error: None,
             filters: Filters::default(),
+            sort: sort::Sort::default(),
             reveal: false,
             selected: None,
             loadout: Loadout::default(),
@@ -552,11 +555,15 @@ impl App {
         egui::Panel::left("list").default_size(300.0).show(ui, |ui| {
             let Some(db) = &self.db else { return };
             let top = db.tanks.iter().filter(|t| !t.hidden).map(|t| t.tier).max().unwrap_or(10);
-            let did = self.filters.show(ui, &mut self.icons, &db.catalog, top);
+            let before = self.sort.by;
+            let did = self.filters.show(ui, &mut self.icons, &db.catalog, &mut self.sort, top);
+            self.sort.refresh(&db.tanks);
+            let to_top = did.typed || did.sorted || self.sort.by != before;
             self.reveal |= did.cleared;
             ui.separator();
 
-            let rows: Vec<usize> = self.filters.pick(&db.tanks, &db.catalog);
+            let mut rows: Vec<usize> = self.filters.pick(&db.tanks, &db.catalog);
+            self.sort.apply(&mut rows);
             ui.label(RichText::new(format!("{} {}", rows.len(), if rows.len() == 1 { "tank" } else { "tanks" })).weak());
             if rows.is_empty() {
                 ui.label("No tank matches all of these filters.");
@@ -571,13 +578,13 @@ impl App {
                     area = area.vertical_scroll_offset((at as f32 * ROW - 160.0).max(0.0));
                 }
             }
-            if did.typed {
+            if to_top {
                 // the best match is at the top
                 area = area.vertical_scroll_offset(0.0);
             }
             area.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for &i in &rows[range] {
-                    if tank_row(ui, &mut self.icons, &db.tanks[i], self.selected == Some(i)).clicked() {
+                    if tank_row(ui, &mut self.icons, &db.tanks[i], self.selected == Some(i), self.sort.text(i)).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -807,9 +814,10 @@ impl App {
 
         let mut remove = None;
         let mut open = None;
+        let mut clear = false;
         egui::ScrollArea::both().show(ui, |ui| {
             egui::Grid::new("cmp").striped(true).min_col_width(120.0).spacing([24.0, 4.0]).show(ui, |ui| {
-                ui.label("");
+                clear = ui.button("Remove all").clicked();
                 for (k, t) in tanks.iter().enumerate() {
                     ui.vertical(|ui| {
                         if ui.link(RichText::new(format!("{} {}", roman(t.tier), t.name)).strong()).clicked() {
@@ -835,7 +843,8 @@ impl App {
                 }
                 ui.end_row();
                 for (id, label, better) in &order {
-                    ui.label(RichText::new(label.trim()).weak());
+                    let label = if *id == "reload" { "Reload" } else { label.trim() };
+                    ui.label(RichText::new(label).weak());
                     let vals: Vec<Option<&Row>> = per_tank.iter().map(|rs| rs.iter().find(|r| r.id == *id)).collect();
                     let nums: Vec<f64> = vals.iter().flatten().map(|r| r.value).collect();
                     let best = match better {
@@ -843,11 +852,13 @@ impl App {
                         rows::Better::Lower => nums.iter().cloned().fold(f64::NAN, f64::min),
                         rows::Better::Neither => f64::NAN,
                     };
+                    // nothing is best when they're all the same
+                    let differ = nums.iter().any(|n| (n - nums[0]).abs() > 1e-9);
                     for v in vals {
                         match v {
                             Some(r) => {
                                 let mut rt = RichText::new(r.text());
-                                if nums.len() > 1 && (best - r.value).abs() < 1e-9 {
+                                if differ && (best - r.value).abs() < 1e-9 {
                                     rt = rt.color(Color32::from_rgb(120, 210, 120)).strong();
                                 }
                                 ui.label(rt);
@@ -863,6 +874,9 @@ impl App {
         });
         if let Some(k) = remove {
             self.compare.remove(k);
+        }
+        if clear {
+            self.compare.clear();
         }
         if let Some(i) = open {
             self.select(i);
@@ -1306,7 +1320,7 @@ fn armor_legend(p: &egui::Painter, rect: egui::Rect, mode: raster::ColorMode, pe
 // ------------------------------------------------------------------ widgets
 
 /// One line of the tank list: flag, class, tier, name.
-fn tank_row(ui: &mut egui::Ui, icons: &mut Icons, t: &Tank, selected: bool) -> egui::Response {
+fn tank_row(ui: &mut egui::Ui, icons: &mut Icons, t: &Tank, selected: bool, stat: Option<&str>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &t.name));
     let bg = if selected {
@@ -1323,7 +1337,13 @@ fn tank_row(ui: &mut egui::Ui, icons: &mut Icons, t: &Tank, selected: bool) -> e
     filters::picture(ui, icons, &filters::class_icon(t.class), slot(30.0, 18.0), 15.0, color, t.class.label());
     let font = egui::FontId::proportional(14.0);
     ui.painter().text(slot(48.0, 28.0).center(), egui::Align2::CENTER_CENTER, roman(t.tier), font.clone(), color);
-    ui.painter().with_clip_rect(rect).text(slot(80.0, 0.0).left_center(), egui::Align2::LEFT_CENTER, &t.name, font, color);
+    // the stat the list is sorted by, on the right
+    let mut name_area = rect;
+    if let Some(s) = stat {
+        let r = ui.painter().text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, s, font.clone(), Color32::from_rgb(170, 225, 160));
+        name_area.max.x = r.left() - 6.0;
+    }
+    ui.painter().with_clip_rect(name_area).text(slot(80.0, 0.0).left_center(), egui::Align2::LEFT_CENTER, &t.name, font, color);
     resp.on_hover_text(format!("{} {} • {} • {}", nation_label(&t.nation), t.class.label(), t.type_label(), t.key))
 }
 
@@ -1405,7 +1425,7 @@ fn stat_table(ui: &mut egui::Ui, rows: &[Row], peers: &HashMap<&'static str, Vec
     // Columns are as wide as their own text, so a wide one can use a narrow one's
     // room. What's left over goes between them, measured on the previous frame.
     let gaps = columns.len().saturating_sub(1).max(1) as f32;
-    let id = ui.id().with("stat columns");
+    let id = egui::Id::new("stat columns");
     let text_width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(ui.available_width() - 14.0 * gaps);
     let gap = ((ui.available_width() - text_width) / gaps).clamp(8.0, 40.0);
     let mut used = 0.0;
