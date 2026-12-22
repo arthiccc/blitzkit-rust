@@ -81,7 +81,6 @@ struct App {
     loadout: Loadout,
     setup: Setup,
     scope: Scope,
-    angle: f32,
     peers: Option<PeerCache>,
 
     compare: Vec<usize>,
@@ -174,7 +173,6 @@ impl App {
             loadout: Loadout::default(),
             setup: Setup::default(),
             scope: Scope::TierClass,
-            angle: 30.0,
             peers: None,
             compare: vec![],
             tab: Tab::Tankopedia,
@@ -421,11 +419,6 @@ impl App {
             }
         }
         tour.scroll = if self.tab == Tab::Tankopedia { Some(y) } else { None };
-
-        // armor angle sweep
-        if (19.0..23.5).contains(&t) {
-            self.angle = (5.0 + (t - 19.0) / 4.5 * 70.0) as f32;
-        }
 
         let find = |db: &Db, key: &str| db.tanks.iter().position(|x| x.key == key);
         // armor tab: slow turn around the tank
@@ -750,9 +743,8 @@ impl App {
 
             stat_table(ui, &all_rows, peers);
 
-            // ------------------------------------------------ shells + angle calc
+            // ------------------------------------------------ shells
             ui.add_space(6.0);
-            let shells = |ui: &mut egui::Ui| {
             ui.strong("Shells");
             egui::Grid::new("shells").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["Type", "Name", "Damage", "Module", "Pen", "Pen 500 m", "Velocity", "Normal.", "Ricochet", "Range"] {
@@ -773,41 +765,6 @@ impl App {
                     ui.end_row();
                 }
             });
-            };
-            let mut angle = |ui: &mut egui::Ui| {
-            if let Some(sh) = s.shell {
-                ui.strong(format!("Armor angle ({})", sh.kind_short()));
-                ui.add(egui::Slider::new(&mut self.angle, 0.0..=85.0).text("impact angle from straight-on").suffix("°"));
-                let a = self.angle as f64;
-                let eff = (a - sh.normalization).max(0.0);
-                let mult = 1.0 / eff.to_radians().cos();
-                let ricochet = sh.kind_short() != "HE" && sh.kind_short() != "HESH" && a >= sh.ricochet;
-                let line = if ricochet {
-                    format!("Ricochet: {a:.0}° is at or past this shell's {:.0}° limit.", sh.ricochet)
-                } else {
-                    format!(
-                        "After {:.0}° normalization the shell meets the plate at {eff:.1}°, so armor counts as {:.0}% of its thickness. \
-                         {:.0} mm pen beats up to {:.0} mm of plate here.",
-                        sh.normalization,
-                        mult * 100.0,
-                        s.pen_near,
-                        s.pen_near / mult
-                    )
-                };
-                ui.add(egui::Label::new(line).wrap());
-            }
-            };
-            if ui.available_width() >= 1100.0 {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(shells);
-                    ui.add_space(24.0);
-                    ui.vertical(angle);
-                });
-            } else {
-                shells(ui);
-                ui.add_space(8.0);
-                angle(ui);
-            }
         });
 
         if let Some(j) = go_to {
@@ -1350,13 +1307,29 @@ fn stat_table(ui: &mut egui::Ui, rows: &[Row], peers: &HashMap<&'static str, Vec
             from = to;
         }
     }
-    ui.columns(columns.len(), |cols| {
-        for (ui, (k, part, rows)) in cols.iter_mut().zip(&columns) {
-            // a blank heading keeps continued columns level with the first
-            let title = if *part == 1 { names[*k] } else { "" };
-            stat_section(ui, &format!("{}{part}", names[*k]), title, rows, peers);
+    // Columns are as wide as their own text, so a wide one can use a narrow one's
+    // room. What's left over goes between them, measured on the previous frame.
+    let gaps = columns.len().saturating_sub(1).max(1) as f32;
+    let id = ui.id().with("stat columns");
+    let text_width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(ui.available_width() - 14.0 * gaps);
+    let gap = ((ui.available_width() - text_width) / gaps).clamp(8.0, 40.0);
+    let mut used = 0.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (k, part, rows) in &columns {
+            let column = ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // a blank heading keeps continued columns level with the first
+                let title = if *part == 1 { names[*k] } else { "" };
+                stat_section(ui, &format!("{}{part}", names[*k]), title, rows, peers);
+            });
+            used += column.response.rect.width();
         }
     });
+    if (used - text_width).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ui.ctx().request_repaint();
+    }
 }
 
 fn stat_section(
@@ -1385,7 +1358,7 @@ fn stat_section(
                     } else {
                         Color32::from_rgb(220, 140, 110)
                     };
-                    ui.label(RichText::new(format!("{rank} / {of}")).small().color(color));
+                    ui.label(RichText::new(format!("{rank}/{of}")).small().color(color));
                 }
                 _ => {
                     ui.label("");

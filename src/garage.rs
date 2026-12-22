@@ -9,7 +9,7 @@ use crate::data::{Db, Loadout, Tank};
 use crate::guide::{Goal, Plan};
 use crate::icons::Icons;
 use crate::mods::{CATEGORIES, Item, Setup};
-use crate::rows::{self, Better};
+use crate::rows::{self, Better, Row};
 
 pub const ORANGE: Color32 = Color32::from_rgb(255, 166, 0);
 pub const GREEN: Color32 = Color32::from_rgb(52, 224, 32);
@@ -342,12 +342,14 @@ impl Page<'_> {
                 return;
             };
             ui.horizontal(|ui| {
-                if let Some(tex) = self.icon(ui, &it, 56.0) {
-                    ui.image((tex.id(), Vec2::splat(56.0)));
+                if let Some(tex) = self.icon(ui, &it, 44.0) {
+                    ui.image((tex.id(), Vec2::splat(44.0)));
                 }
                 ui.add(egui::Label::new(RichText::new(&it.name).size(18.0).color(Color32::WHITE)).wrap());
             });
-            let desc: Vec<&str> = it.description.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().interact_size.y = 16.0;
+            let desc: Vec<&str> = it.text(self.t.class).lines().map(str::trim).filter(|l| !l.is_empty()).collect();
             ui.add(egui::Label::new(RichText::new(desc.join("\n")).size(13.5).color(Color32::from_gray(175))).wrap());
             // the equipment that changes consumables counts, as in the garage
             let m = self.db.catalog.build(self.t, setup);
@@ -469,30 +471,54 @@ impl Page<'_> {
                 with.consumables.push(k.clone());
             }
         }
-        let calc = |s: &Setup| {
+        let calc = |s: &Setup, l: Loadout| {
             let m = self.db.catalog.build(self.t, s);
-            self.t.stats(loadout, &m).map(|s| rows::rows(self.t, &s)).unwrap_or_default()
+            self.t.stats(l, &m).map(|s| rows::rows(self.t, &s)).unwrap_or_default()
         };
-        let before = calc(&without);
-        calc(&with)
+        // shell numbers for every shell the gun has, not just the picked one
+        let shells = self.t.turrets.get(loadout.turret).and_then(|t| t.guns.get(loadout.gun)).map_or(&[][..], |g| &g.shells);
+        let mut out = vec![];
+        for (id, what) in [("pen", "penetration"), ("pen500", "penetration at 500 m"), ("damage", "damage"), ("velocity", "velocity")] {
+            // the 500 m number moves along with the normal one, so it's only news on its own
+            if id == "pen500" && !out.is_empty() {
+                continue;
+            }
+            for (k, sh) in shells.iter().enumerate() {
+                let l = Loadout { shell: k, ..loadout };
+                let find = |s: &Setup| calc(s, l).into_iter().find(|r| r.id == id);
+                if let (Some(a), Some(b)) = (find(&without), find(&with)) {
+                    out.extend(change(&b, a.value, format!("{} {what}", sh.kind_short())));
+                }
+            }
+        }
+        let before = calc(&without, loadout);
+        let rest = calc(&with, loadout)
             .into_iter()
+            .filter(|r| !["pen", "damage", "velocity"].contains(&r.id))
             // the per-terrain rows repeat a change already listed
             .filter(|r| !["pw_", "trav_med", "trav_soft", "terr_", "pen500"].iter().any(|p| r.id.starts_with(p)))
             .filter_map(|r| {
-                let d = r.value - before.iter().find(|b| b.id == r.id)?.value;
-                let delta = format!("{:.*}", r.decimals, d.abs());
-                if delta.parse::<f64>().ok()? == 0.0 {
-                    return None;
-                }
-                let good = match r.better {
-                    Better::Higher => Some(d > 0.0),
-                    Better::Lower => Some(d < 0.0),
-                    Better::Neither => None,
-                };
-                Some(Change { label: r.label.trim().trim_start_matches("+ ").to_string(), value: r.text(), delta, up: d > 0.0, good })
-            })
-            .collect()
+                let old = before.iter().find(|b| b.id == r.id)?.value;
+                change(&r, old, r.label.trim().trim_start_matches("+ ").to_string())
+            });
+        out.extend(rest);
+        out
     }
+}
+
+/// The step from `old` to the row's value, if it shows at the row's precision.
+fn change(r: &Row, old: f64, label: String) -> Option<Change> {
+    let d = r.value - old;
+    let delta = format!("{:.*}", r.decimals, d.abs());
+    if delta.parse::<f64>().ok()? == 0.0 {
+        return None;
+    }
+    let good = match r.better {
+        Better::Higher => Some(d > 0.0),
+        Better::Lower => Some(d < 0.0),
+        Better::Neither => None,
+    };
+    Some(Change { label, value: r.text(), delta, up: d > 0.0, good })
 }
 
 /// Same items, whatever order they were clicked in.

@@ -36,14 +36,13 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - **credit coefficient** of tech tree tanks, before + after enrichment (how: below)
 - price, sell price, research xp, tank id, full tech tree line w/ total xp + credits
 - any module combo, any shell, stock/top in one click
-- garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes
+- garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes, for every shell not just the picked one
 - **best setup** for every tank: full equipment/provisions/consumables, 3 goals (all-round, damage, survival), one click or auto. every pick says why
 - short guide per tank: how to trade, hull-down or not, best hull angle, which shell when
 - whole page fits on a 1080p screen, no scrolling
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
 - every stat ranked vs same tier + class, same tier, or all tanks
-- armor angle calc for ur shell
 
 **armor inspector**
 - heatmap: armor the shell has to beat at that angle vs its pen. rotate and it updates
@@ -113,7 +112,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
-| tests | 16 (7 run against a real game install) |
+| tests | 17 (8 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use roxmltree::{Document, Node};
 
-use crate::data::{Strings, Tank, child, child_text, elems, nums, text};
+use crate::data::{Class, Strings, Tank, child, child_text, elems, nums, text};
 use crate::dvpl;
 use crate::mechanics::Mechanic;
 
@@ -158,6 +158,16 @@ pub struct Item {
     pub duration: Option<f64>,
     /// file it came from, e.g. "madgames"
     pub source: String,
+    /// the description per class, for items whose numbers depend on it
+    by_class: Vec<String>,
+}
+
+impl Item {
+    /// The description with the numbers for this tank's class.
+    pub fn text(&self, class: Class) -> &str {
+        let k = Class::ALL.iter().position(|c| *c == class);
+        k.and_then(|k| self.by_class.get(k)).unwrap_or(&self.description)
+    }
 }
 
 impl Item {
@@ -481,20 +491,26 @@ fn parse_item(d: Node, strings: &Strings) -> Item {
     let attribute = child_text(script, "attribute").unwrap_or("").trim_start_matches("miscAttrs/").to_string();
 
     // values for %(name) placeholders in the description
-    let mut params: HashMap<String, String> = vals.iter().map(|(k, v)| (k.clone(), fmt_num(*v))).collect();
+    let params: HashMap<String, String> = vals.iter().map(|(k, v)| (k.clone(), fmt_num(*v))).collect();
+    let mut shown = HashMap::new();
     if let Some(dp) = child(d, "display_params") {
         for n in dp.descendants().filter(|n| n.is_element() && elems(*n).next().is_none()) {
             let t = text(n);
             if !t.is_empty() {
-                params.insert(n.tag_name().name().to_string(), t.to_string());
+                let name = n.tag_name().name();
+                // <enginePower><Light>6</Light>...: one number per class
+                let parent = n.parent().filter(|p| *p != dp).map(|p| p.tag_name().name());
+                let key = parent.map(|p| format!("{p}/{name}")).unwrap_or_else(|| name.to_string());
+                shown.insert(key, t.to_string());
             }
         }
     }
 
     let name = child_text(d, "userString").map(|k| strings.get(k, &key)).unwrap_or_else(|| key.clone());
-    let mut description = child_text(d, "description")
-        .map(|k| fill(&strings.get(k, ""), &params))
-        .unwrap_or_default();
+    let raw = child_text(d, "description").map(|k| strings.get(k, "")).unwrap_or_default();
+    let mut description = fill(&raw, &params, &shown, "");
+    let per_class = shown.keys().any(|k| k.contains('/'));
+    let by_class = if per_class { CLASSES.map(|c| fill(&raw, &params, &shown, c)).to_vec() } else { vec![] };
     if description.is_empty() && vals.contains_key("maxDamageFactor") {
         // the client's text files don't have this one; wording from its numbers
         let pct = |k: &str| (vals.get(k).copied().unwrap_or(1.0) * 100.0).round();
@@ -511,6 +527,7 @@ fn parse_item(d: Node, strings: &Strings) -> Item {
         cooldown: vals.get("cooldown").copied(),
         duration: vals.get("duration").copied(),
         source: String::new(),
+        by_class,
         vals,
         key,
     }
@@ -544,24 +561,37 @@ fn parse_filter(f: Node) -> Filter {
     Filter { include, include_nations, exclude, exclude_nations }
 }
 
+/// Class names in the display numbers, in the order of `Class::ALL`.
+const CLASSES: [&str; 4] = ["Light", "Medium", "Heavy", "AT_SPG"];
+
 /// Replaces `%(name)` placeholders, drops highlight markers, turns `%%` into `%`.
-fn fill(s: &str, params: &HashMap<String, String>) -> String {
+/// `shown` holds the numbers the game displays, which are percents, so they get
+/// their sign and unit here. `class` picks the number that depends on the tank's class.
+fn fill(s: &str, vals: &HashMap<String, String>, shown: &HashMap<String, String>, class: &str) -> String {
+    let s = s.replace("%(highlight_start)", "").replace("%(highlight_end)", "");
     let mut out = String::new();
-    let mut rest = s;
+    let mut rest = s.as_str();
     while let Some(i) = rest.find("%(") {
         out.push_str(&rest[..i]);
         let after = &rest[i + 2..];
-        match after.find(')') {
-            Some(j) => {
-                let name = &after[..j];
-                if let Some(v) = params.get(name) {
-                    out.push_str(v);
-                }
-                rest = &after[j + 1..];
+        let Some(j) = after.find(')') else {
+            rest = after;
+            continue;
+        };
+        let name = &after[..j];
+        rest = &after[j + 1..];
+        let by_class = || shown.get(&format!("{name}/{class}"));
+        let number = shown.get(name).or_else(by_class).filter(|v| !name.ends_with("Sec") && v.parse::<f64>().is_ok());
+        if let Some(v) = number.filter(|_| !rest.starts_with(['%', '°'])) {
+            // "+6% for AP", but "30% of your HP" and "25%/15%/10%"
+            let part = rest.starts_with('/') || rest.starts_with(" of ") || out.ends_with(['/', '+', '-']);
+            if !part && !v.starts_with(['-', '+']) {
+                out.push('+');
             }
-            None => {
-                rest = after;
-            }
+            out.push_str(v);
+            out.push('%');
+        } else if let Some(v) = shown.get(name).or_else(|| vals.get(name)) {
+            out.push_str(v);
         }
     }
     out.push_str(rest);
@@ -570,4 +600,32 @@ fn fill(s: &str, params: &HashMap<String, String>) -> String {
 
 fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptions() {
+        let map = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<HashMap<_, _>>();
+        let shown = map(&[("AP", "6"), ("reload", "-5"), ("a", "25"), ("b", "15"), ("power/Light", "7"), ("stillSec", "3.0")]);
+        let f = |s| fill(s, &HashMap::new(), &shown, "Light");
+        assert_eq!(f("%(AP) for AP, %(reload) to reload"), "+6% for AP, -5% to reload");
+        assert_eq!(f("%(highlight_start)%(a)%(highlight_end)/%(b) of damage"), "25%/15% of damage");
+        assert_eq!(f("%(power) to power after %(stillSec)s"), "+7% to power after 3.0s");
+        assert_eq!(f("+10%% and by %(a)%%"), "+10% and by 25%");
+        assert_eq!(f("+%(a)° up"), "+25° up");
+
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = crate::data::load(Path::new(&p)).unwrap();
+        let c = &db.catalog;
+        for i in c.devices.values().chain(&c.provisions).chain(&c.consumables).chain(c.skills.values()) {
+            println!("@@{} :: {}", i.key, i.text(Class::Light).replace('\n', " | "));
+        }
+        let text = |k: &str, class| c.devices[k].text(class).to_string();
+        assert!(text("calibratedShells", Class::Heavy).contains("+7% for High-Explosive Anti-Tank"));
+        assert!(text("coatedOptics", Class::Light).contains("+11% to view range"));
+        assert!(text("coatedOptics", Class::TankDestroyer).contains("+4% to view range"));
+    }
 }
