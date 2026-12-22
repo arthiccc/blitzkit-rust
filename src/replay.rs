@@ -13,7 +13,7 @@ use std::path::Path;
 use crate::dvpl;
 
 /// Nothing in a replay is bigger than this unpacked.
-const MAX: usize = 200 << 20;
+pub const MAX: usize = 200 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -265,30 +265,45 @@ pub fn open(path: &Path) -> Result<Replay, String> {
 
 /// One file out of a zip archive.
 fn unzip(zip: &[u8], name: &str) -> Option<Vec<u8>> {
-    let u16_at = |p: usize| Some(u16::from_le_bytes(zip.get(p..p + 2)?.try_into().ok()?) as usize);
-    let u32_at = |p: usize| Some(u32::from_le_bytes(zip.get(p..p + 4)?.try_into().ok()?) as usize);
+    let e = directory(zip)?.into_iter().find(|e| e.name == name.as_bytes())?;
+    match e.method {
+        0 => Some(e.body.to_vec()),
+        8 => miniz_oxide::inflate::decompress_to_vec_with_limit(e.body, e.size.min(MAX)).ok(),
+        _ => None,
+    }
+}
+
+/// Every uncompressed file in a zip archive.
+pub fn zip_files(zip: &[u8]) -> Option<Vec<(String, &[u8])>> {
+    directory(zip)?.into_iter().map(|e| (e.method == 0).then(|| (String::from_utf8_lossy(e.name).into_owned(), e.body))).collect()
+}
+
+struct Packed<'a> {
+    name: &'a [u8],
+    method: usize,
+    size: usize,
+    body: &'a [u8],
+}
+
+fn directory(zip: &[u8]) -> Option<Vec<Packed<'_>>> {
+    let u16_at = |p: usize| Some(u16::from_le_bytes(zip.get(p..p.checked_add(2)?)?.try_into().ok()?) as usize);
+    let u32_at = |p: usize| Some(u32::from_le_bytes(zip.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize);
     // the directory is found from the end record, which sits in the last 64 KiB
     let floor = zip.len().saturating_sub(65_557);
     let end = (floor..zip.len().saturating_sub(21)).rev().find(|p| zip[*p..].starts_with(b"PK\x05\x06"))?;
     let (count, mut p) = (u16_at(end + 10)?, u32_at(end + 16)?);
+    let mut out = vec![];
     for _ in 0..count {
         if !zip.get(p..)?.starts_with(b"PK\x01\x02") {
             return None;
         }
         let (method, packed, size) = (u16_at(p + 10)?, u32_at(p + 20)?, u32_at(p + 24)?);
         let (n, extra, comment, local) = (u16_at(p + 28)?, u16_at(p + 30)?, u16_at(p + 32)?, u32_at(p + 42)?);
-        if zip.get(p + 46..p + 46 + n)? == name.as_bytes() {
-            let at = local.checked_add(30 + u16_at(local.checked_add(26)?)? + u16_at(local + 28)?)?;
-            let body = zip.get(at..at.checked_add(packed)?)?;
-            return match method {
-                0 => Some(body.to_vec()),
-                8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, size.min(MAX)).ok(),
-                _ => None,
-            };
-        }
+        let at = local.checked_add(30)?.checked_add(u16_at(local.checked_add(26)?)?)?.checked_add(u16_at(local.checked_add(28)?)?)?;
+        out.push(Packed { name: zip.get(p + 46..p + 46 + n)?, method, size, body: zip.get(at..at.checked_add(packed)?)? });
         p += 46 + n + extra + comment;
     }
-    None
+    Some(out)
 }
 
 // ---------------------------------------------------------------- bytes

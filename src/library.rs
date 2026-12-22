@@ -98,20 +98,27 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The user's replays, newest first.
+pub fn own_replays(extra: &str) -> Vec<PathBuf> {
+    let mut out = vec![];
+    folders(extra).iter().for_each(|f| walk(f, 3, &mut out));
+    out.sort_by_cached_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    out.dedup();
+    out
+}
+
 impl Library {
     /// Reads everything in the background, newest first.
     pub fn scan(&mut self, install: &Path, extra: &str, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let demos = install.join("Data").join("replays");
-        let folders = folders(extra);
+        let extra = extra.to_string();
         let ctx = ctx.clone();
         self.entries.clear();
         self.version += 1;
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let mut mine = vec![];
-            folders.iter().for_each(|f| walk(f, 3, &mut mine));
-            mine.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+            let mine = own_replays(&extra);
             let mut ours = vec![];
             walk(&demos, 0, &mut ours);
             ours.sort();

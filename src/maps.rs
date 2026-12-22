@@ -23,7 +23,12 @@ pub struct Map {
 impl Map {
     /// Replays name the map, but event battles use names the map list doesn't have.
     pub fn is(&self, key: &str, id: u32) -> bool {
-        self.key == key || (id != 0 && self.id == id)
+        self.key == key || (id != 0 && self.id == id) || self.is_mode(key)
+    }
+
+    /// "port_dominance" is played on "port"
+    fn is_mode(&self, key: &str) -> bool {
+        key.strip_prefix(self.key.as_str()).and_then(|r| r.strip_prefix('_')).is_some_and(|r| r.starts_with(char::is_alphabetic) && r != "old")
     }
 
     /// Metres from the center of the minimap to its edge. The files don't say, so
@@ -39,7 +44,7 @@ impl Map {
 }
 
 pub fn find<'a>(maps: &'a [Map], key: &str, id: u32) -> Option<&'a Map> {
-    maps.iter().find(|m| m.key == key).or_else(|| maps.iter().find(|m| m.is(key, id)))
+    maps.iter().find(|m| m.key == key).or_else(|| maps.iter().find(|m| m.is(key, id))).or_else(|| maps.iter().find(|m| m.is_mode(key)))
 }
 
 pub fn load(install: &Path, strings: &Strings) -> Vec<Map> {
@@ -205,6 +210,8 @@ mod tests {
         let k = m.iter().find(|m| m.key == "karelia").unwrap();
         assert_eq!((k.id, k.name.as_str(), k.spawns[0].len(), k.spawns[1].len()), (1, "Karelia", 1, 2));
         assert_eq!(k.spawns[0][0], [-220.5, 165.9]);
+        assert!(k.is("karelia_dominance", 0) && !k.is("karelia_02", 0) && !k.is("karelia_old", 0));
+        assert_eq!(find(&m, "karelia_dominance", 0), Some(k));
     }
 
     #[test]

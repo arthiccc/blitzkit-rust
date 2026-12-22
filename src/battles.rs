@@ -110,7 +110,8 @@ impl Battles {
 
     // ------------------------------------------------------------ lists
 
-    pub fn replay_list(&mut self, ui: &mut Ui, db: &Db) {
+    /// True when one was opened.
+    pub fn replay_list(&mut self, ui: &mut Ui, db: &Db) -> bool {
         ui.horizontal(|ui| {
             ui.label(RichText::new("REPLAYS").size(12.0).strong().color(Color32::WHITE));
             let mine = self.library.entries.iter().filter(|e| !e.demo).count();
@@ -148,11 +149,13 @@ impl Battles {
             let path = self.library.entries[n].path.clone();
             self.open(&path);
         }
+        clicked.is_some()
     }
 
-    pub fn map_list(&mut self, ui: &mut Ui, db: &Db) {
+    pub fn map_list(&mut self, ui: &mut Ui, db: &Db) -> bool {
         ui.label(RichText::new("MAPS").size(12.0).strong().color(Color32::WHITE));
         ui.separator();
+        let mut clicked = false;
         let mut count: HashMap<&str, (usize, usize, usize)> = HashMap::new();
         for e in self.library.entries.iter().filter(|e| !e.demo) {
             let c = count.entry(&e.map).or_default();
@@ -172,9 +175,11 @@ impl Battles {
                 }
                 if resp.clicked() {
                     self.map = i;
+                    clicked = true;
                 }
             }
         });
+        clicked
     }
 
     // ------------------------------------------------------------ maps
@@ -184,8 +189,8 @@ impl Battles {
             ui.label("The map list isn't in this game folder (Data\\maps.yaml).");
             return;
         };
-        let tall = ui.available_width() < 640.0;
-        let size = if tall { ui.available_width() } else { ui.available_height().min(ui.available_width() - 270.0) }.max(200.0);
+        let tall = ui.available_width() < 640.0 && ui.clip_rect().height() > 500.0;
+        let size = if tall { ui.available_width() } else { ui.clip_rect().height().min(ui.available_height()) - 8.0 }.min(ui.available_width() - if tall { 0.0 } else { 270.0 }).max(200.0);
         let picture = icons.minimap(ui.ctx(), &m.key);
         self.refresh_heat(ui.ctx(), db, m);
         let draw = |ui: &mut Ui, me: &Self| {
@@ -317,9 +322,9 @@ impl Battles {
         });
         ui.add_space(4.0);
 
-        let tall = ui.available_width() < 700.0;
-        let side = 400.0f32.max(ui.available_width() * 0.38);
-        let size = if tall { ui.available_width() } else { (ui.available_height() - 62.0).min(ui.available_width() - side) }.max(200.0);
+        let tall = ui.available_width() < 700.0 && ui.clip_rect().height() > 500.0;
+        let side = 330.0f32.max(ui.available_width() * 0.38);
+        let size = if tall { ui.available_width() } else { (ui.clip_rect().bottom() - ui.cursor().top() - 62.0).min(ui.available_width() - side) }.max(200.0);
         let key = maps::find(&db.maps, &r.map, r.map_id).map_or(r.map.clone(), |m| m.key.clone());
         let picture = icons.minimap(ui.ctx(), &key);
         let mut both = |ui: &mut Ui| {
@@ -364,7 +369,7 @@ impl Battles {
         p.circle_filled(pos2(x(*now), line.center().y), 7.0, Color32::WHITE);
         resp.on_hover_text("Green marks: enemies lost. Red marks: allies lost.");
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.add_sized([64.0, 24.0], egui::Button::new(if *playing { "Pause" } else { "Play" })).on_hover_text("Space").clicked() {
                 toggle_play(r, now, playing, moved);
             }
@@ -399,7 +404,11 @@ impl Battles {
                         p.add(Shape::line(std::mem::take(&mut line), stroke));
                     }
                     last = q.t;
-                    line.push(c.at(q.x, q.z));
+                    let at = c.at(q.x, q.z);
+                    // very short steps make the corners shoot out in spikes
+                    if line.last().is_none_or(|l| l.distance(at) > 1.5) {
+                        line.push(at);
+                    }
                 }
                 p.add(Shape::line(line, stroke));
             }

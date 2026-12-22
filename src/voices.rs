@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Color32, RichText, Ui, Vec2, vec2};
 
 use crate::data::{Tank, nation_label};
+use crate::audio::Output;
 use crate::dvpl;
 use crate::filters::picture;
 use crate::garage::{GREEN, ORANGE};
@@ -190,11 +191,6 @@ impl Bank {
     }
 }
 
-struct Output {
-    /// closing this stops the sound
-    _device: rodio::MixerDeviceSink,
-    player: rodio::Player,
-}
 
 #[derive(Default)]
 pub struct Voices {
@@ -254,29 +250,22 @@ impl Voices {
         let bank = self.banks.entry(folder.into()).or_insert_with(|| Bank::open(&path));
         let (samples, rate) = bank.as_ref().map_err(|e| e.clone())?.decode(id)?;
         if self.output.is_none() {
-            let mut device = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("Couldn't open your speakers: {e}"))?;
-            device.log_on_drop(false);
-            let player = rodio::Player::connect_new(device.mixer());
-            self.output = Some(Output { _device: device, player });
+            self.output = Some(Output::open()?);
         }
         let out = self.output.as_ref().unwrap();
         // a new line cuts off the last one
-        out.player.stop();
-        out.player.set_volume(self.volume);
-        let rate = NonZero::new(rate).ok_or("broken clip")?;
-        out.player.append(rodio::buffer::SamplesBuffer::new(NonZero::<u16>::MIN, rate, samples));
-        out.player.play();
+        out.play(samples, NonZero::new(rate).ok_or("broken clip")?, self.volume);
         self.now = Some((folder.into(), line.into(), take));
         Ok(())
     }
 
     fn playing(&self) -> bool {
-        self.output.as_ref().is_some_and(|o| !o.player.empty())
+        self.output.as_ref().is_some_and(|o| o.busy())
     }
 
     fn stop(&mut self) {
         if let Some(o) = &self.output {
-            o.player.stop();
+            o.stop();
         }
     }
 
@@ -319,7 +308,7 @@ impl Voices {
             }
             let r = ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false).text("Volume"));
             if let Some(o) = self.output.as_ref().filter(|_| r.changed()) {
-                o.player.set_volume(self.volume);
+                o.set_volume(self.volume);
             }
             if ui.add_enabled(self.playing(), egui::Button::new("Stop")).clicked() {
                 self.stop();

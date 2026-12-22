@@ -55,12 +55,14 @@ pub fn show(
     let hovered: Option<Focus> = ui.data(|d| d.get_temp::<Hover>(hover_id)).and_then(|h| h.0);
     // nothing under the mouse: the panel shows the guide
     let shown = hovered;
+    // fingers can't hover, so a touch screen shows what was tapped last
+    let shown = shown.or_else(|| ui.input(|i| i.has_touch_screen()).then(|| focus.clone()).flatten());
 
     let width = ui.available_width();
     const EQUIP: f32 = 478.0;
     const SUPPLIES: f32 = 520.0;
     let roomy = width >= EQUIP + SUPPLIES + 360.0;
-    let detail = if roomy { width - EQUIP - SUPPLIES - 36.0 } else { (width - EQUIP - 24.0).max(270.0) }.min(760.0);
+    let detail = if roomy { width - EQUIP - SUPPLIES - 36.0 } else { (width - EQUIP - 24.0).max(270.0) }.min(760.0).min(width);
     let side = width >= EQUIP + detail + 14.0;
 
     ui.horizontal_top(|ui| {
@@ -180,8 +182,9 @@ impl Page<'_> {
     }
 
     fn equipment(&mut self, ui: &mut Ui, setup: &mut Setup, focus: &mut Option<Focus>) {
-        const S: f32 = 60.0;
-        const PAIR: f32 = S * 2.0 + 22.0;
+        // smaller tiles on a phone
+        let s = (((ui.available_width() - 52.0) / 3.0 - 22.0) / 2.0).clamp(36.0, 60.0);
+        let pair_w = s * 2.0 + 22.0;
         let Some(preset) = self.db.catalog.preset_for(self.t) else {
             ui.weak("This tank has no equipment data.");
             return;
@@ -194,17 +197,17 @@ impl Page<'_> {
         ui.horizontal(|ui| {
             ui.add_space(26.0);
             for (k, c) in CATEGORIES.iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(PAIR, 20.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(pair_w, 20.0), Sense::hover());
                 category_mark(ui, pos2(r.left() + 9.0, r.center().y), k);
-                ui.painter().text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(12.0), Color32::from_gray(215));
+                ui.painter().text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(if pair_w > 115.0 { 12.0 } else { 9.5 }), Color32::from_gray(215));
             }
         });
         for (lvl, row) in preset.iter().enumerate().take(3) {
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(18.0, S + 16.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, s + 16.0), Sense::hover());
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, ["I", "II", "III"][lvl], FontId::proportional(15.0), Color32::WHITE);
                 for (cat, pair) in row.iter().enumerate() {
-                    let (r, _) = ui.allocate_exact_size(vec2(PAIR, S + 16.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(pair_w, s + 16.0), Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(4), DARK);
                     let mut ui = ui.new_child(
                         egui::UiBuilder::new().max_rect(r.shrink(8.0)).layout(egui::Layout::left_to_right(egui::Align::Center)),
@@ -214,10 +217,10 @@ impl Page<'_> {
                         let Some(dev) = self.db.catalog.devices.get(&pair[opt as usize - 1]) else { continue };
                         let me = Focus::Device { lvl, cat, opt };
                         let on = setup.equipment[lvl][cat] == opt;
-                        let tex = self.icon(&ui, dev, S);
+                        let tex = self.icon(&ui, dev, s);
                         let best = self.plan.is_some_and(|p| p.setup.equipment[lvl][cat] == opt);
                         let look = Look { on, focused: focus.as_ref() == Some(&me), tick: false, best };
-                        let resp = tile(&mut ui, S, tex, &dev.name, look);
+                        let resp = tile(&mut ui, s, tex, &dev.name, look);
                         if resp.clicked() {
                             setup.equipment[lvl][cat] = if on { 0 } else { opt };
                             *focus = Some(me.clone());
