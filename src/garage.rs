@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use crate::data::{Db, Loadout, Tank};
+use crate::guide::{Goal, Plan};
 use crate::icons::Icons;
 use crate::mods::{CATEGORIES, Item, Setup};
 use crate::rows::{self, Better};
@@ -30,6 +31,7 @@ struct Page<'a> {
     db: &'a Db,
     t: &'a Tank,
     icons: &'a mut Icons,
+    plan: Option<&'a Plan>,
     /// hovered this frame
     hovered: Option<Focus>,
 }
@@ -42,17 +44,22 @@ pub fn show(
     setup: &mut Setup,
     focus: &mut Option<Focus>,
     icons: &mut Icons,
+    plan: Option<&Plan>,
+    goal: &mut Goal,
+    auto_fit: &mut bool,
 ) {
-    let mut page = Page { db, t, icons, hovered: None };
+    let mut page = Page { db, t, icons, plan, hovered: None };
     // the panel describes last frame's hover, so tiles can be drawn first
     let hover_id = ui.scope_id().with("garage_hover");
     let hovered: Option<Focus> = ui.data(|d| d.get_temp::<Hover>(hover_id)).and_then(|h| h.0);
-    let shown = hovered.or_else(|| focus.clone());
+    // nothing under the mouse: the panel shows the guide
+    let shown = hovered;
 
     let width = ui.available_width();
     const EQUIP: f32 = 478.0;
-    let detail = (width - EQUIP - 24.0).clamp(270.0, 330.0);
-    let roomy = width >= EQUIP + detail + 300.0;
+    const SUPPLIES: f32 = 520.0;
+    let roomy = width >= EQUIP + SUPPLIES + 360.0;
+    let detail = if roomy { width - EQUIP - SUPPLIES - 36.0 } else { (width - EQUIP - 24.0).max(270.0) }.min(760.0);
     let side = width >= EQUIP + detail + 14.0;
 
     ui.horizontal_top(|ui| {
@@ -61,7 +68,7 @@ pub fn show(
             page.equipment(ui, setup, focus);
             if !side {
                 ui.add_space(8.0);
-                page.detail(ui, *loadout, setup, shown.as_ref());
+                page.panel(ui, *loadout, setup, shown.as_ref(), goal, auto_fit);
             }
             if !roomy {
                 ui.add_space(8.0);
@@ -69,12 +76,10 @@ pub fn show(
             }
         });
         if roomy {
-            // no wider than its tiles need, so the detail panel stays close by
-            let w = (width - EQUIP - detail - 40.0).min(540.0);
-            column(ui, w, |ui| page.supplies(ui, loadout, setup, focus));
+            column(ui, SUPPLIES, |ui| page.supplies(ui, loadout, setup, focus));
         }
         if side {
-            column(ui, detail, |ui| page.detail(ui, *loadout, setup, shown.as_ref()));
+            column(ui, detail, |ui| page.panel(ui, *loadout, setup, shown.as_ref(), goal, auto_fit));
         }
     });
     let now = page.hovered;
@@ -106,6 +111,8 @@ struct Look {
     focused: bool,
     /// a tick in the corner, as the game marks fitted provisions
     tick: bool,
+    /// a star: the guide's pick
+    best: bool,
 }
 
 /// One square icon button. Without an icon it falls back to the item's name.
@@ -145,6 +152,11 @@ fn tile(ui: &mut Ui, size: f32, tex: Option<egui::TextureHandle>, name: &str, lo
         let s = Stroke::new(2.0, Color32::from_rgb(30, 34, 38));
         p.line_segment([c + vec2(-3.5, 0.0), c + vec2(-1.0, 3.0)], s);
         p.line_segment([c + vec2(-1.0, 3.0), c + vec2(4.0, -3.0)], s);
+    }
+    if look.best {
+        let at = rect.left_top() + vec2(3.0, 0.0);
+        p.text(at + vec2(1.0, 1.0), Align2::LEFT_TOP, "★", FontId::proportional(14.0), Color32::BLACK);
+        p.text(at, Align2::LEFT_TOP, "★", FontId::proportional(14.0), ORANGE);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -202,7 +214,8 @@ impl Page<'_> {
                         let me = Focus::Device { lvl, cat, opt };
                         let on = setup.equipment[lvl][cat] == opt;
                         let tex = self.icon(&ui, dev, S);
-                        let look = Look { on, focused: focus.as_ref() == Some(&me), tick: false };
+                        let best = self.plan.is_some_and(|p| p.setup.equipment[lvl][cat] == opt);
+                        let look = Look { on, focused: focus.as_ref() == Some(&me), tick: false, best };
                         let resp = tile(&mut ui, S, tex, &dev.name, look);
                         if resp.clicked() {
                             setup.equipment[lvl][cat] = if on { 0 } else { opt };
@@ -261,7 +274,8 @@ impl Page<'_> {
                 let me = wrap(it.key.clone());
                 let on = fitted.contains(&it.key);
                 let tex = self.icon(ui, it, S);
-                let resp = tile(ui, S, tex, &it.name, Look { on, focused: focus.as_ref() == Some(&me), tick: on });
+                let best = self.plan.is_some_and(|p| p.setup.provisions.contains(&it.key) || p.setup.consumables.contains(&it.key));
+                let resp = tile(ui, S, tex, &it.name, Look { on, focused: focus.as_ref() == Some(&me), tick: on, best });
                 if resp.clicked() {
                     toggle(fitted, &it.key, slots);
                     *focus = Some(me.clone());
@@ -315,20 +329,20 @@ impl Page<'_> {
         }
     }
 
-    fn detail(&mut self, ui: &mut Ui, loadout: Loadout, setup: &Setup, focus: Option<&Focus>) {
-        egui::Frame::new().fill(PANEL).corner_radius(6).inner_margin(16.0).show(ui, |ui| {
+    /// The hovered item, or the guide when the mouse is elsewhere.
+    fn panel(&mut self, ui: &mut Ui, loadout: Loadout, setup: &mut Setup, focus: Option<&Focus>, goal: &mut Goal, auto_fit: &mut bool) {
+        egui::Frame::new().fill(PANEL).corner_radius(6).inner_margin(14.0).show(ui, |ui| {
             // a steady height, so the page below doesn't jump while hovering
-            ui.set_min_size(vec2(ui.available_width(), 300.0));
+            ui.set_min_size(vec2(ui.available_width(), 262.0));
             ui.spacing_mut().item_spacing.y = 6.0;
             let found = focus.and_then(|f| self.find(f).cloned().map(|i| (f, i)));
             let Some((f, it)) = found else {
-                ui.label(RichText::new("Pick something to fit").size(17.0).color(Color32::WHITE));
-                ui.weak("Point at an icon to see what it does to this tank. Click to fit it or take it off.");
+                self.guide(ui, setup, goal, auto_fit);
                 return;
             };
             ui.horizontal(|ui| {
-                if let Some(tex) = self.icon(ui, &it, 72.0) {
-                    ui.image((tex.id(), Vec2::splat(72.0)));
+                if let Some(tex) = self.icon(ui, &it, 56.0) {
+                    ui.image((tex.id(), Vec2::splat(56.0)));
                 }
                 ui.add(egui::Label::new(RichText::new(&it.name).size(18.0).color(Color32::WHITE)).wrap());
             });
@@ -340,6 +354,10 @@ impl Page<'_> {
                 .collect();
             if !times.is_empty() {
                 ui.label(RichText::new(times.join("   ")).size(13.5));
+            }
+            if let Some((ours, why)) = self.advice(f, &it) {
+                let text = if ours { format!("★ Best pick. {why}") } else { why };
+                ui.add(egui::Label::new(RichText::new(text).size(13.5).color(ORANGE)).wrap());
             }
             ui.separator();
             let changes = self.changes(loadout, setup, f);
@@ -368,6 +386,65 @@ impl Page<'_> {
                 });
             }
         });
+    }
+
+    /// Why the guide picks this item, or what it takes in the same slot instead.
+    fn advice(&self, f: &Focus, it: &Item) -> Option<(bool, String)> {
+        let plan = self.plan?;
+        let picked = match f {
+            Focus::Device { lvl, cat, opt } => {
+                let best = plan.setup.equipment[*lvl][*cat];
+                if best != 0 && best != *opt {
+                    let other = self.find(&Focus::Device { lvl: *lvl, cat: *cat, opt: best })?;
+                    return Some((false, format!("Better here: {}. {}", other.name, plan.why.get(&other.key)?)));
+                }
+                best == *opt
+            }
+            Focus::Provision(k) => plan.setup.provisions.contains(k),
+            Focus::Consumable(k) => plan.setup.consumables.contains(k),
+        };
+        if picked { Some((true, plan.why.get(&it.key)?.clone())) } else { None }
+    }
+
+    fn guide(&mut self, ui: &mut Ui, setup: &mut Setup, goal: &mut Goal, auto_fit: &mut bool) {
+        let Some(plan) = self.plan else {
+            ui.weak("No guide for this tank.");
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(plan.role).size(17.0).color(Color32::WHITE));
+            ui.add_space(6.0);
+            for g in Goal::ALL {
+                ui.selectable_value(goal, g, g.label());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let fitted = same(setup, &plan.setup);
+            let text = RichText::new(if fitted { "Best setup fitted" } else { "★ Fit best setup" }).color(Color32::BLACK);
+            if ui.add_enabled(!fitted, egui::Button::new(text).fill(ORANGE)).clicked() {
+                *setup = plan.setup.clone();
+            }
+            ui.checkbox(auto_fit, "Fit it on every tank I open");
+        });
+        ui.separator();
+        let line = |ui: &mut Ui, head: &str, col: Color32, items: &[String]| {
+            if !items.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(head).size(13.5).color(col));
+                    ui.label(RichText::new(items.join(", ")).size(13.5));
+                });
+            }
+        };
+        line(ui, "Good for its class:", GREEN, &plan.good);
+        line(ui, "Weak for its class:", RED, &plan.bad);
+        for tip in &plan.tips {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new("•").size(13.5).color(ORANGE));
+                ui.add(egui::Label::new(RichText::new(tip).size(13.5).color(Color32::from_gray(205))).wrap());
+            });
+        }
     }
 
     /// Stats with the item fitted, against the same setup without it.
@@ -413,6 +490,16 @@ impl Page<'_> {
             })
             .collect()
     }
+}
+
+/// Same items, whatever order they were clicked in.
+fn same(a: &Setup, b: &Setup) -> bool {
+    let sorted = |v: &[String]| {
+        let mut v = v.to_vec();
+        v.sort();
+        v
+    };
+    a.equipment == b.equipment && sorted(&a.provisions) == sorted(&b.provisions) && sorted(&a.consumables) == sorted(&b.consumables)
 }
 
 struct Change {

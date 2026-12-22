@@ -5,6 +5,7 @@ mod data;
 mod dava;
 mod dvpl;
 mod garage;
+mod guide;
 mod icons;
 mod raster;
 mod mods;
@@ -97,6 +98,17 @@ struct App {
     armor: ArmorView,
     icons: Icons,
     focus: Option<garage::Focus>,
+    guide: GuideState,
+}
+
+/// The guide for the open tank, redone when the tank, its modules or the goal change.
+struct GuideState {
+    goal: guide::Goal,
+    /// fit the best setup on every tank that gets opened
+    auto_fit: bool,
+    key: Option<(usize, [usize; 4], guide::Goal)>,
+    plan: Option<guide::Plan>,
+    fitted_for: Option<(usize, [usize; 4], guide::Goal)>,
 }
 
 struct ArmorView {
@@ -164,6 +176,13 @@ impl App {
             },
             icons: Icons::new(&PathBuf::new()),
             focus: None,
+            guide: GuideState {
+                goal: guide::Goal::AllRound,
+                auto_fit: cc.storage.and_then(|s| s.get_string("auto_fit")).as_deref() == Some("true"),
+                key: None,
+                plan: None,
+                fitted_for: None,
+            },
         };
         #[cfg(debug_assertions)]
         if std::env::var("BLITZKIT_TOUR").is_ok() {
@@ -200,6 +219,7 @@ impl App {
                     self.selected = None;
                     self.compare.clear();
                     self.peers = None;
+                    self.guide.key = None;
                     // debug-only helper for screenshots: BLITZKIT_DEMO=compare|<tank key>
                     #[cfg(debug_assertions)]
                     if let Ok(mode) = std::env::var("BLITZKIT_DEMO") {
@@ -258,9 +278,29 @@ impl App {
             self.loadout = db.tanks[i].top_loadout();
             self.setup = Setup::default();
             self.focus = None;
+            self.guide.fitted_for = None;
             if self.tab == Tab::Compare {
                 self.tab = Tab::Tankopedia;
             }
+        }
+    }
+
+    fn ensure_guide(&mut self) {
+        let (Some(db), Some(i)) = (&self.db, self.selected) else { return };
+        let (t, l) = (&db.tanks[i], self.loadout);
+        let key = (i, [l.turret, l.gun, l.engine, l.chassis], self.guide.goal);
+        if self.guide.key != Some(key) {
+            let install = PathBuf::from(self.path.trim());
+            let raw = self.armor.raw.entry(i).or_insert_with(|| armor::load_raw(&install, t));
+            let front = raw.as_ref().ok().zip(guide::usual_shell(db, t)).and_then(|(r, s)| guide::front(r, t, l, &s));
+            self.guide.plan = guide::plan(db, i, l, self.guide.goal, front);
+            self.guide.key = Some(key);
+        }
+        if self.guide.auto_fit && self.guide.fitted_for != Some(key) {
+            if let Some(p) = &self.guide.plan {
+                self.setup = p.setup.clone();
+            }
+            self.guide.fitted_for = Some(key);
         }
     }
 
@@ -298,6 +338,7 @@ impl App {
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("install_path", self.path.clone());
+        storage.set_string("auto_fit", self.guide.auto_fit.to_string());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -568,6 +609,7 @@ impl App {
             return;
         };
         self.ensure_peers();
+        self.ensure_guide();
         let mut go_to = None;
 
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
@@ -580,7 +622,7 @@ impl App {
             let t = &db.tanks[i];
 
             // ------------------------------------------------ header
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&t.name).size(26.0).strong());
                 let in_cmp = self.compare.contains(&i);
                 let txt = if in_cmp { "Remove from compare" } else { "Add to compare" };
@@ -591,8 +633,7 @@ impl App {
                         self.compare.push(i);
                     }
                 }
-            });
-            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
                 ui.spacing_mut().item_spacing = egui::vec2(20.0, 4.0);
                 // one two-line label each, so they wrap as whole items
                 let kv = |ui: &mut egui::Ui, k: &str, v: String| {
@@ -616,15 +657,31 @@ impl App {
                 }
                 kv(ui, "ID", t.tank_id().map(|v| v.to_string()).unwrap_or_else(|| t.id.to_string()));
                 kv(ui, "Game name", t.key.clone());
+                kv(ui, "Crew", t.crew.join(", "));
             });
 
             // ------------------------------------------------ tech tree line
             if t.parent.is_some() || !t.children.is_empty() {
-                ui.add_space(6.0);
-                ui.strong("Tech tree");
+                ui.add_space(4.0);
                 let line = db.research_line(i);
                 let xp: f64 = line.iter().filter_map(|j| db.tanks[*j].research_xp).sum();
                 let credits: f64 = line.iter().map(|j| db.tanks[*j].price).sum();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Tech tree");
+                    ui.label(
+                        RichText::new(format!("{} XP and {} credits from tier I", thousands(xp), thousands(credits))).weak(),
+                    );
+                    if !t.children.is_empty() {
+                        ui.label(RichText::new("•  leads to").weak());
+                    }
+                    for c in &t.children {
+                        let ct = &db.tanks[*c];
+                        let label = format!("{} {} ({} XP)", roman(ct.tier), ct.name, thousands(ct.research_xp.unwrap_or(0.0)));
+                        if ui.link(label).clicked() {
+                            go_to = Some(*c);
+                        }
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     for (n, j) in line.iter().enumerate() {
                         let lt = &db.tanks[*j];
@@ -642,31 +699,6 @@ impl App {
                         }
                     }
                 });
-                ui.label(
-                    RichText::new(format!(
-                        "From tier I: {} XP and {} credits to buy every tank on the line",
-                        thousands(xp),
-                        thousands(credits)
-                    ))
-                    .weak(),
-                );
-                if !t.children.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Leads to:").weak());
-                        for c in &t.children {
-                            let ct = &db.tanks[*c];
-                            let label = format!(
-                                "{} {} ({} XP)",
-                                roman(ct.tier),
-                                ct.name,
-                                thousands(ct.research_xp.unwrap_or(0.0))
-                            );
-                            if ui.link(label).clicked() {
-                                go_to = Some(*c);
-                            }
-                        }
-                    });
-                }
             }
             ui.separator();
 
@@ -704,10 +736,10 @@ impl App {
             l.shell = l.shell.min(t.turrets[l.turret].guns[l.gun].shells.len().saturating_sub(1));
 
             // ------------------------------------------------ equipment, ammo, provisions, consumables
-            ui.add_space(12.0);
-            garage::show(ui, db, t, l, &mut self.setup, &mut self.focus, &mut self.icons);
+            ui.add_space(6.0);
+            let g = &mut self.guide;
+            garage::show(ui, db, t, l, &mut self.setup, &mut self.focus, &mut self.icons, g.plan.as_ref(), &mut g.goal, &mut g.auto_fit);
             let loadout = *l;
-            ui.add_space(8.0);
             ui.separator();
 
             // ------------------------------------------------ stats
@@ -721,24 +753,16 @@ impl App {
                 ui.selectable_value(&mut self.scope, Scope::TierClass, tc);
                 ui.selectable_value(&mut self.scope, Scope::Tier, format!("All tier {}", roman(t.tier)));
                 ui.selectable_value(&mut self.scope, Scope::All, "All tanks");
-                ui.label(RichText::new(format!("  •  gun type: {}", s.gun_type.label())).weak());
+                ui.label(RichText::new(format!("  •  others counted without equipment  •  gun type: {}", s.gun_type.label())).weak());
             });
             let empty = HashMap::new();
             let peers = self.peers.as_ref().map(|p| &p.values).unwrap_or(&empty);
 
-            ui.columns(3, |cols| {
-                stat_section(&mut cols[0], "Firepower", Section::Firepower, &all_rows, peers);
-                stat_section(&mut cols[1], "Maneuverability", Section::Maneuverability, &all_rows, peers);
-                stat_section(&mut cols[2], "Survivability", Section::Survivability, &all_rows, peers);
-                cols[2].add_space(8.0);
-                cols[2].strong("Crew");
-                for c in &t.crew {
-                    cols[2].label(c);
-                }
-            });
+            stat_table(ui, &all_rows, peers);
 
             // ------------------------------------------------ shells + angle calc
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+            let shells = |ui: &mut egui::Ui| {
             ui.strong("Shells");
             egui::Grid::new("shells").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["Type", "Name", "Damage", "Module", "Pen", "Pen 500 m", "Velocity", "Normal.", "Ricochet", "Range"] {
@@ -759,9 +783,9 @@ impl App {
                     ui.end_row();
                 }
             });
-
+            };
+            let mut angle = |ui: &mut egui::Ui| {
             if let Some(sh) = s.shell {
-                ui.add_space(8.0);
                 ui.strong(format!("Armor angle ({})", sh.kind_short()));
                 ui.add(egui::Slider::new(&mut self.angle, 0.0..=85.0).text("impact angle from straight-on").suffix("°"));
                 let a = self.angle as f64;
@@ -781,6 +805,18 @@ impl App {
                     )
                 };
                 ui.add(egui::Label::new(line).wrap());
+            }
+            };
+            if ui.available_width() >= 1100.0 {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(shells);
+                    ui.add_space(24.0);
+                    ui.vertical(angle);
+                });
+            } else {
+                shells(ui);
+                ui.add_space(8.0);
+                angle(ui);
             }
         });
 
@@ -1100,16 +1136,52 @@ fn module_card(ui: &mut egui::Ui, icons: &mut Icons, kind: &str, width: f32, sel
     });
 }
 
+/// Every stat, spread over as many columns as fit so the page stays short.
+fn stat_table(ui: &mut egui::Ui, rows: &[Row], peers: &HashMap<&'static str, Vec<f64>>) {
+    let fit = (ui.available_width() / 250.0) as usize;
+    // columns for firepower, maneuverability, survivability
+    let split = match fit {
+        0..=2 => [1, 1, 1],
+        3 => [1, 1, 1],
+        4 => [2, 1, 1],
+        5 => [2, 2, 1],
+        _ => [3, 2, 1],
+    };
+    let names = ["Firepower", "Maneuverability", "Survivability"];
+    let sections = [Section::Firepower, Section::Maneuverability, Section::Survivability];
+    let mut columns: Vec<(usize, usize, Vec<Row>)> = vec![];
+    for k in 0..3 {
+        let mine: Vec<Row> = rows.iter().filter(|r| r.section == sections[k]).cloned().collect();
+        let mut from = 0;
+        for part in 1..=split[k] {
+            let mut to = (mine.len() * part).div_ceil(split[k]).min(mine.len());
+            // don't cut a sub-stat off from the row it belongs to
+            while to > from + 1 && mine.get(to).is_some_and(|r| r.sub) {
+                to -= 1;
+            }
+            columns.push((k, part, mine[from..to].to_vec()));
+            from = to;
+        }
+    }
+    ui.columns(columns.len(), |cols| {
+        for (ui, (k, part, rows)) in cols.iter_mut().zip(&columns) {
+            // a blank heading keeps continued columns level with the first
+            let title = if *part == 1 { names[*k] } else { "" };
+            stat_section(ui, &format!("{}{part}", names[*k]), title, rows, peers);
+        }
+    });
+}
+
 fn stat_section(
     ui: &mut egui::Ui,
+    id: &str,
     title: &str,
-    section: Section,
     rows: &[Row],
     peers: &HashMap<&'static str, Vec<f64>>,
 ) {
     ui.strong(title);
-    egui::Grid::new(title).striped(true).num_columns(3).spacing([12.0, 3.0]).show(ui, |ui| {
-        for r in rows.iter().filter(|r| r.section == section) {
+    egui::Grid::new(id).striped(true).num_columns(3).spacing([10.0, 2.0]).show(ui, |ui| {
+        for r in rows {
             let label = if r.sub { format!("   {}", r.label.trim()) } else { r.label.to_string() };
             ui.label(RichText::new(label).weak());
             ui.label(r.text());

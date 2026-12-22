@@ -170,6 +170,8 @@ pub struct Gun {
     pub shells: Vec<Shell>,
     pub armor: ArmorMap,
     pub hp: f64,
+    /// how far the gun turns side to side, in degrees (360 = all the way round)
+    pub yaw: f64,
     /// number in the model name, e.g. Gun_01 -> 1
     pub model_id: u32,
 }
@@ -634,10 +636,36 @@ impl Strings {
         if let Some(v) = self.0.get(key.trim_start_matches('#')) {
             return v.clone();
         }
+        if key.ends_with("tungstentip/name") {
+            return "Tungsten Rounds".into();
+        }
         let tail = key.rsplit(':').next().unwrap_or(fallback);
+        // a few items have no text in the files: "provisions/headOfCheese/Name" -> "Head of cheese"
+        if let Some(stem) = tail.strip_suffix("/Name").or(tail.strip_suffix("/name")) {
+            return words(stem.rsplit('/').next().unwrap_or(stem));
+        }
+        if tail.ends_with("/Description") || tail.ends_with("/descr") {
+            return fallback.to_string();
+        }
         let tail = tail.split('/').next().unwrap_or(tail);
         if tail.is_empty() { fallback.replace('_', " ") } else { tail.replace('_', " ") }
     }
+}
+
+/// "headOfCheese" or "ration_czech_hq" -> "Head of cheese", "Ration czech hq"
+fn words(key: &str) -> String {
+    let mut out = String::new();
+    for c in key.chars() {
+        if c == '_' {
+            out.push(' ');
+        } else if c.is_uppercase() && !out.is_empty() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    title_case(&out)
 }
 
 // ---------------------------------------------------------------- loading
@@ -922,6 +950,7 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         shells,
         armor: parse_armor(mchild(v, s, "armor")),
         hp: mnum(v, s, "maxHealth").unwrap_or(0.0),
+        yaw: mtext(v, s, "turretYawLimits").map(nums).filter(|y| y.len() == 2).map(|y| y[1] - y[0]).unwrap_or(360.0),
         model_id: model_number(mchild(v, s, "models")),
     }
 }

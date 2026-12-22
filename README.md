@@ -26,6 +26,9 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - price, sell price, research xp, tank id, full tech tree line w/ total xp + credits
 - any module combo, any shell, stock/top in one click
 - garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes
+- **best setup** for every tank: full equipment/provisions/consumables, 3 goals (all-round, damage, survival), one click or auto. every pick says why
+- short guide per tank: how to trade, hull-down or not, best hull angle, which shell when
+- whole page fits on a 1080p screen, no scrolling
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader, aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
 - every stat ranked vs same tier + class, same tier, or all tanks
@@ -55,6 +58,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 
 ## notes
 
+- best setup is math from the tank's own numbers + its armor model shot w/ the tier's middle gun. not winrate data, not what pros run. where the numbers can't decide it's a rule of thumb
 - numbers = base game values + whatever equipment/provisions/consumables u pick
 - numbers assume a 100% crew, food + vents count. crew skills not in yet, so garage numbers can be ~1% off
 - module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead
@@ -65,7 +69,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 
 | | |
 |---|---|
-| rust | ~4,200 lines (no blanks/comments), 11 files |
+| rust | ~4,900 lines (no blanks/comments), 12 files |
 | `unsafe` | 0 |
 | direct deps | 6: eframe, lz4_flex, roxmltree, serde_json, crc32fast, image-webp |
 | crates in Cargo.lock | 431 (mostly egui + wgpu) |
@@ -74,7 +78,7 @@ build urself: `cargo build --release`. or don't, github actions builds the exe o
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 13/13 tanks, all 9 nations, 0 parse errors |
-| tests | 8 (4 run against a real game install) |
+| tests | 9 (5 run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## license
