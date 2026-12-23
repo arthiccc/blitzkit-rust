@@ -169,7 +169,7 @@ enum Layer {
 }
 
 /// Threads worth using for a picture this big. Small ones (the guide draws many) stay on one.
-fn threads(pixels: usize) -> usize {
+pub(crate) fn threads(pixels: usize) -> usize {
     if pixels < 150_000 {
         return 1;
     }
@@ -177,7 +177,7 @@ fn threads(pixels: usize) -> usize {
 }
 
 /// Runs jobs side by side, the last one on this thread.
-fn side_by_side<J: Send>(mut jobs: Vec<J>, work: impl Fn(J) + Sync) {
+pub(crate) fn side_by_side<J: Send>(mut jobs: Vec<J>, work: impl Fn(J) + Sync) {
     let mine = jobs.pop();
     std::thread::scope(|scope| {
         for j in jobs {
@@ -430,7 +430,7 @@ pub fn render(
     Frame { w, h, image: ColorImage::new([w, h], pixels), primary, spaced, pz, sz, hits, bz, barrel: barrel_mm }
 }
 
-fn edge(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
+pub(crate) fn edge(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 

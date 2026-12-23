@@ -590,6 +590,8 @@ pub struct Db {
     pub tanks: Vec<Tank>,
     pub catalog: Catalog,
     pub maps: Vec<crate::maps::Map>,
+    /// legendary camos and other looks made for one tank
+    pub camos: Vec<crate::skins::Camo>,
     pub warnings: Vec<String>,
 }
 
@@ -814,7 +816,8 @@ pub fn load(install: &Path) -> Result<Db, String> {
     catalog.mechanics = mechanics::texts(&strings, &tanks);
 
     let maps = crate::maps::load(install, &strings);
-    Ok(Db { version, tanks, catalog, maps, warnings })
+    let camos = crate::skins::camos(install, &strings);
+    Ok(Db { version, tanks, catalog, maps, camos, warnings })
 }
 
 /// Turns each tank's "unlocks vehicle X" entries into parent/child links.

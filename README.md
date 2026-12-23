@@ -75,10 +75,15 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - heatmaps from ur own replays: damage dealt from, damage taken, shots, where tanks go, deaths. for u, allies, enemies, by class
 - all local, nothing gets uploaded
 
+**textured view + legendary camos** (armor tab, **Textured**)
+- the tank w/ its real paint, turn it, zoom it, hull down etc
+- round buttons on the right = its legendary camos, w/ their extra parts and the name it gets in battle
+- no moving parts or light effects, and number plates are left off
+
 **phone** (android, preview)
 - same app, one page at a time, pinch to zoom the armor
 - press **For phone** on the pc, copy `blitzkit-phone.zip` over usb into `Android/data/io.github.arthiccc.blitzkit/files`, open the app. again after each patch
-- no crew voices, no barrel in the armor tab (would be hundreds of MB)
+- no crew voices, no textured view, no barrel in the armor tab (would be hundreds of MB)
 
 ## how
 
@@ -158,4 +163,4 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 
 ## license
 
-AGPL-3.0, same as blitzkit. the model reader (`src/dava.rs`) and pen math (`src/armor.rs`) are ported from blitzkit, credit to them.
+AGPL-3.0, same as blitzkit. the model reader (`src/dava.rs`), camo loading (`src/skins.rs`) and pen math (`src/armor.rs`) are ported from blitzkit, credit to them.

@@ -18,11 +18,14 @@ mod mechanics;
 mod raster;
 mod replay;
 mod mods;
+mod paint;
 mod phone;
 mod rows;
 mod search;
+mod skins;
 mod sort;
 mod steam;
+mod texture;
 mod voices;
 
 use std::collections::HashMap;
@@ -190,6 +193,29 @@ struct ArmorView {
     /// what the current frame was drawn for
     drawn: String,
     plates: Vec<armor::Plate>,
+    /// the tank with its paint instead of its armor
+    textured: bool,
+    /// its camo, as a place in `Db::camos`
+    camo: Option<usize>,
+    look: Look,
+}
+
+/// The textured tank in the armor view.
+#[derive(Default)]
+struct Look {
+    /// (tank, whether its model is in this install)
+    there: Option<(usize, bool)>,
+    /// tank, turret, gun and camo the model is for
+    key: String,
+    loading: Option<Receiver<Result<skins::Model, String>>>,
+    model: Option<Result<skins::Model, String>>,
+    /// the model's triangles with the gun and turret where they should be
+    tris: Vec<skins::Tri>,
+    posed: String,
+    drawn: String,
+    /// seconds the last picture took, at normal sharpness
+    took: f32,
+    texture: Option<egui::TextureHandle>,
 }
 
 struct Tour {
@@ -251,6 +277,9 @@ impl App {
                 texture: None,
                 drawn: String::new(),
                 plates: vec![],
+                textured: false,
+                camo: None,
+                look: Look::default(),
             },
             voices: None,
             battles: battles::Battles::new(cc.storage.and_then(|s| s.get_string("replay_folder")).unwrap_or_default()),
@@ -346,6 +375,8 @@ impl App {
                     self.icons = Icons::new(&PathBuf::from(self.path.trim()));
                     self.armor.raw.clear();
                     self.armor.drawn.clear();
+                    self.armor.camo = None;
+                    self.armor.look = Look::default();
                     self.db = Some(db);
                     self.selected = None;
                     self.compare.clear();
@@ -367,6 +398,11 @@ impl App {
                         }
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("armor") {
                             self.tab = Tab::Armor;
+                        }
+                        // which camo comes from BLITZKIT_DEMO_CAMO, below
+                        if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("textured") {
+                            self.tab = Tab::Armor;
+                            self.armor.textured = true;
                         }
                         // replays:<map>:<seconds> or maps:<map>
                         if let Ok(v) = std::env::var("BLITZKIT_DEMO_TAB") {
@@ -1164,6 +1200,27 @@ impl App {
         };
         let own = armor::ShotShell::from(shell, stats.pen_near);
 
+        // ---- the textured model and its camos, when this install has them
+        if av.cam_for != Some(i) {
+            av.camo = None;
+        }
+        let there = match av.look.there {
+            Some((tank, yes)) if tank == i => yes,
+            _ => {
+                let yes = skins::available(&install, t);
+                av.look.there = Some((i, yes));
+                yes
+            }
+        };
+        let textured = av.textured && there;
+        let id = format!("{}:{}", t.nation, t.key);
+        let camos: Vec<usize> = if there { (0..db.camos.len()).filter(|&c| db.camos[c].tank == id).collect() } else { vec![] };
+
+        #[cfg(debug_assertions)]
+        if let (true, Ok(n)) = (av.cam_for != Some(i), std::env::var("BLITZKIT_DEMO_CAMO")) {
+            av.camo = n.parse::<usize>().ok().and_then(|n| camos.get(n).copied());
+        }
+
         // ---- controls
         let l = &mut self.loadout;
         let mut ss = own;
@@ -1174,6 +1231,9 @@ impl App {
             module_combo(ui, "Gun", "a_gun", &mut l.gun, t.turrets[l.turret].guns.iter().map(|m| (m.tier, m.name.as_str())));
         });
         ui.horizontal_wrapped(|ui| {
+            if textured {
+                ui.disable();
+            }
             ui.label("Shot by");
             let tier = roman(t.tier);
             let one = |c: Class| match c {
@@ -1221,15 +1281,27 @@ impl App {
         let mut new_pose = None;
         let mut best_angle = false;
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut av.mode, raster::ColorMode::Heat, "Heatmap").on_hover_text("Armor the shell has to beat at this angle");
-            ui.selectable_value(&mut av.mode, raster::ColorMode::Penetration, "Pen or bounce");
-            ui.selectable_value(&mut av.mode, raster::ColorMode::Thickness, "Thickness").on_hover_text("Plain plate thickness, no angles");
-            ui.separator();
-            ui.weak("Show");
-            ui.toggle_value(&mut av.layers.primary, "Primary armor");
-            ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
-            ui.toggle_value(&mut av.show_gun, "Mantlet");
-            ui.toggle_value(&mut av.show_barrel, "Barrel").on_hover_text("The barrel's real hitbox. Off = as if shells passed right through it.");
+            if there && ui.selectable_label(textured, "Textured").on_hover_text("The tank as the game draws it. Pick a camo on the right.").clicked() {
+                av.textured = true;
+            }
+            for (mode, name, tip) in [
+                (raster::ColorMode::Heat, "Heatmap", "Armor the shell has to beat at this angle"),
+                (raster::ColorMode::Penetration, "Pen or bounce", "Whether the chosen shell goes in"),
+                (raster::ColorMode::Thickness, "Thickness", "Plain plate thickness, no angles"),
+            ] {
+                if ui.selectable_label(!textured && av.mode == mode, name).on_hover_text(tip).clicked() {
+                    av.mode = mode;
+                    av.textured = false;
+                }
+            }
+            if !textured {
+                ui.separator();
+                ui.weak("Show");
+                ui.toggle_value(&mut av.layers.primary, "Primary armor");
+                ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
+                ui.toggle_value(&mut av.show_gun, "Mantlet");
+                ui.toggle_value(&mut av.show_barrel, "Barrel").on_hover_text("The barrel's real hitbox. Off = as if shells passed right through it.");
+            }
             ui.separator();
             // the tank faces -Z, so "front" puts the camera at yaw 180
             for (label, yaw, pitch) in [("Front", 180.0f32, 0.05f32), ("Side", 90.0, 0.05), ("Rear", 0.0, 0.05), ("Top", 180.0, 1.45), ("3/4", 215.0, 0.35)] {
@@ -1250,7 +1322,7 @@ impl App {
                     new_pose = Some(if av.pose == p { Pose::None } else { p });
                 }
             }
-            best_angle = ui.button("★ Best angle").on_hover_text("Turns the hull to where the fewest of these shots go in").clicked();
+            best_angle = !textured && ui.button("★ Best angle").on_hover_text("Turns the hull to where the fewest of these shots go in").clicked();
         });
 
         if best_angle {
@@ -1394,14 +1466,44 @@ impl App {
                 cam.dist = (cam.dist * (1.0 - scroll * 0.002)).clamp(1.0, 60.0);
             }
         }
+        let mut buttons = vec![];
         // a slow computer gets a coarser picture while the tank moves, sharp once it stops
         let moving = (cam.yaw, cam.pitch, cam.dist) != av.last_cam;
         av.last_cam = (cam.yaw, cam.pitch, cam.dist);
-        let coarse = moving && av.took > 0.020;
+        let coarse = moving && (if textured { av.look.took } else { av.took }) > 0.020;
         if coarse {
             ui.ctx().request_repaint();
         }
         let ppp = ui.ctx().pixels_per_point() * if coarse { 0.5 } else { 1.0 };
+
+        // ---- camo buttons, in both views
+        if !camos.is_empty() {
+            const D: f32 = 52.0;
+            let step = D + 8.0;
+            let rows = (((rect.height() - 40.0) / step) as usize).max(1);
+            for (k, c) in std::iter::once(None).chain(camos.iter().copied().map(Some)).enumerate() {
+                let at = rect.right_top() + egui::vec2(-10.0 - D / 2.0 - (k / rows) as f32 * step, 34.0 + D / 2.0 + (k % rows) as f32 * step);
+                let r = egui::Rect::from_center_size(at, egui::Vec2::splat(D));
+                let name = c.map_or("No camo", |c| &db.camos[c].name);
+                let b = ui.interact(r, ui.scope_id().with(("camo", k)), egui::Sense::click()).on_hover_text_at_pointer(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if b.clicked() {
+                    av.camo = c;
+                    av.textured = true;
+                }
+                buttons.push((r, c, b.hovered()));
+            }
+        }
+        if textured {
+            let (gun, turret) = (self.loadout.gun, self.loadout.turret);
+            let camo = av.camo.and_then(|c| db.camos.get(c));
+            av.look.show(ui, rect, ppp, moving, av.cam.as_ref().unwrap(), &install, t, self.loadout, camo, (gun_up.to_degrees(), turn), &format!("{i}:{turret}:{gun}:{:?}", av.camo));
+            let p = ui.painter().with_clip_rect(rect);
+            let name = camo.map(|c| &c.tank_name).filter(|n| !n.is_empty()).unwrap_or(&t.name);
+            p.text(rect.min + egui::vec2(12.0, 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(26.0), Color32::WHITE);
+            p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", egui::FontId::proportional(12.0), Color32::from_gray(130));
+            camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, true);
+            return;
+        }
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
         let key = format!(
             "{geo_key}|{:?}|{:.4} {:.4} {:.3}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
@@ -1456,6 +1558,8 @@ impl App {
         }
         p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", font(12.0), Color32::from_gray(130));
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
+
+        camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, false);
 
         // ---- readout next to the mouse
         let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) else { return };
@@ -1528,6 +1632,105 @@ impl App {
             p.galley(egui::pos2(at.x + 10.0, y), g, Color32::WHITE);
             y += h + 2.0;
         }
+    }
+}
+
+impl Look {
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        ppp: f32,
+        moving: bool,
+        cam: &raster::Camera,
+        install: &std::path::Path,
+        t: &data::Tank,
+        l: Loadout,
+        camo: Option<&skins::Camo>,
+        aim: (f32, f32),
+        key: &str,
+    ) {
+        if self.key != key {
+            self.key = key.to_string();
+            let (tx, rx) = channel();
+            let (install, t, camo, ctx) = (install.to_path_buf(), t.clone(), camo.cloned(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(skins::load(&install, &t, l, camo.as_ref()));
+                ctx.request_repaint();
+            });
+            self.loading = Some(rx);
+        }
+        // the old picture stays up until the new one is ready
+        if let Some(m) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.loading = None;
+            self.model = Some(m);
+            self.posed.clear();
+        }
+        let center = |text: &str, c: Color32| ui.painter().with_clip_rect(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(15.0), c);
+        let m = match &self.model {
+            None => {
+                center("Loading...", Color32::from_gray(150));
+                return;
+            }
+            Some(Err(e)) => {
+                center(&format!("Couldn't load this tank's model: {e}"), Color32::LIGHT_RED);
+                return;
+            }
+            Some(Ok(m)) => m,
+        };
+        if self.loading.is_none() {
+            let posed = format!("{key}|{aim:?}");
+            if posed != self.posed {
+                self.tris = m.tris.clone();
+                paint::pose(&mut self.tris, t, l, aim.0, aim.1);
+                self.posed = posed;
+            }
+            // once it stands still, twice as sharp each way, so edges come out smooth
+            let sharp = !moving && self.took < 0.080;
+            let k = ppp * if sharp { 2.0 } else { 1.0 };
+            let (w, h) = (((rect.width() * k) as usize).clamp(1, 7680), ((rect.height() * k) as usize).clamp(1, 4320));
+            let drawn = format!("{}|{:.4} {:.4} {:.3} {:?}|{w}x{h}", self.posed, cam.yaw, cam.pitch, cam.dist, cam.target);
+            if drawn != self.drawn {
+                let began = std::time::Instant::now();
+                let image = paint::render(m, &self.tris, cam, w, h);
+                let px = (w * h) as f32 / (rect.area() * ui.ctx().pixels_per_point().powi(2)).max(1.0);
+                self.took = began.elapsed().as_secs_f32() / px;
+                match &mut self.texture {
+                    Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                    None => self.texture = Some(ui.ctx().load_texture("textured tank", image, egui::TextureOptions::LINEAR)),
+                }
+                self.drawn = drawn;
+                if !sharp {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        if let Some(tex) = &self.texture {
+            ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+    }
+}
+
+/// The round camo buttons: (where, which camo, hovered).
+fn camo_buttons(p: &egui::Painter, ctx: &egui::Context, icons: &mut Icons, camos: &[skins::Camo], buttons: &[(egui::Rect, Option<usize>, bool)], on: Option<usize>, lit: bool) {
+    for &(r, c, hovered) in buttons {
+        let round = r.width() / 2.0;
+        p.circle_filled(r.center(), round, if hovered { Color32::from_rgb(58, 64, 74) } else { Color32::from_rgb(38, 43, 51) });
+        let tex = c.and_then(|c| icons.picture(ctx, &camos[c].icon, r.width()));
+        match (tex, c) {
+            (Some(tex), _) => {
+                let shape = egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex.id(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+                p.add(shape);
+            }
+            (None, c) => {
+                // a camo without a picture gets its first letters
+                let text = c.map_or("Stock".to_string(), |c| camos[c].name.chars().take(3).collect());
+                p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), Color32::from_gray(210));
+            }
+        }
+        let line = if lit && c == on { egui::Stroke::new(2.5, garage::ORANGE) } else { egui::Stroke::new(1.0, Color32::from_gray(if hovered { 150 } else { 80 })) };
+        p.circle_stroke(r.center(), round, line);
     }
 }
 

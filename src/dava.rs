@@ -50,6 +50,12 @@ impl Value {
             _ => None,
         }
     }
+    pub fn as_floats(&self) -> Option<&[f32]> {
+        match self {
+            Value::Floats(f) => Some(f),
+            _ => None,
+        }
+    }
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
             Value::Bytes(b) => Some(b),
@@ -247,12 +253,17 @@ pub struct PolygonGroup {
     pub positions: Vec<[f32; 3]>,
     /// armor id per vertex (the HARD_JOINTINDEX attribute), if present
     pub joint: Option<Vec<i32>>,
+    /// only when the file has them
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
 }
 
 /// floats per vertex attribute, indexed by attribute number
 const ATTR_SIZES: [usize; 20] = [3, 3, 1, 2, 2, 2, 2, 3, 3, 1, 4, 3, 1, 2, 4, 4, 3, 3, 3, 3];
 const ATTR_VERTEX: usize = 0;
+const ATTR_NORMAL: usize = 1;
+const ATTR_TEXCOORD: usize = 3;
 const ATTR_HARD_JOINT: usize = 9;
 
 /// Parses an `.scg` geometry file: polygon group id -> geometry.
@@ -283,6 +294,8 @@ pub fn read_scg(bytes: &[u8]) -> R<HashMap<u64, PolygonGroup>> {
         let mut stride = 0usize;
         let mut pos_at = None;
         let mut joint_at = None;
+        let mut normal_at = None;
+        let mut uv_at = None;
         for (attr, size) in ATTR_SIZES.iter().enumerate() {
             if format & (1 << attr) != 0 {
                 if attr == ATTR_VERTEX {
@@ -290,6 +303,12 @@ pub fn read_scg(bytes: &[u8]) -> R<HashMap<u64, PolygonGroup>> {
                 }
                 if attr == ATTR_HARD_JOINT {
                     joint_at = Some(stride);
+                }
+                if attr == ATTR_NORMAL {
+                    normal_at = Some(stride);
+                }
+                if attr == ATTR_TEXCOORD {
+                    uv_at = Some(stride);
                 }
                 stride += size;
             }
@@ -304,7 +323,9 @@ pub fn read_scg(bytes: &[u8]) -> R<HashMap<u64, PolygonGroup>> {
         let p = pos_at.unwrap();
         let positions = (0..vertex_count).map(|v| [f(v, p), f(v, p + 1), f(v, p + 2)]).collect();
         let joint = joint_at.map(|j| (0..vertex_count).map(|v| f(v, j).round() as i32).collect());
-        out.insert(id, PolygonGroup { positions, joint, indices });
+        let normals = normal_at.map_or(vec![], |n| (0..vertex_count).map(|v| [f(v, n), f(v, n + 1), f(v, n + 2)]).collect());
+        let uvs = uv_at.map_or(vec![], |t| (0..vertex_count).map(|v| [f(v, t), f(v, t + 1)]).collect());
+        out.insert(id, PolygonGroup { positions, joint, normals, uvs, indices });
     }
     Ok(out)
 }
