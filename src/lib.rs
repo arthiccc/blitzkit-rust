@@ -183,6 +183,9 @@ struct ArmorView {
     /// share of hits that go in from the current camera
     share: Option<f64>,
     frame: Option<raster::Frame>,
+    /// seconds the last sharp picture took
+    took: f32,
+    last_cam: (f32, f32, f32),
     texture: Option<egui::TextureHandle>,
     /// what the current frame was drawn for
     drawn: String,
@@ -238,6 +241,8 @@ impl App {
                 show_barrel: true,
                 aim: (0.0, 0.0),
                 block: None,
+                took: 0.0,
+                last_cam: Default::default(),
                 barrel: raster::Block::default(),
                 shooter: Shooter::Own,
                 premium: false,
@@ -1389,21 +1394,32 @@ impl App {
                 cam.dist = (cam.dist * (1.0 - scroll * 0.002)).clamp(1.0, 60.0);
             }
         }
-        let ppp = ui.ctx().pixels_per_point();
+        // a slow computer gets a coarser picture while the tank moves, sharp once it stops
+        let moving = (cam.yaw, cam.pitch, cam.dist) != av.last_cam;
+        av.last_cam = (cam.yaw, cam.pitch, cam.dist);
+        let coarse = moving && av.took > 0.020;
+        if coarse {
+            ui.ctx().request_repaint();
+        }
+        let ppp = ui.ctx().pixels_per_point() * if coarse { 0.5 } else { 1.0 };
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
         let key = format!(
             "{geo_key}|{:?}|{:.4} {:.4} {:.3}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
             av.pose, cam.yaw, cam.pitch, cam.dist, av.mode, av.layers, ss.pen, ss.caliber, ss.damage, ss.normalization
         );
         if key != av.drawn || av.frame.is_none() {
-            let frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.layers);
+            let began = std::time::Instant::now();
+            let mut frame = raster::render(&av.plates, cam, w.max(1), h.max(1), &ss, av.mode, av.layers);
             let (all, turret) = frame.through(&av.plates, &ss);
             av.barrel = frame.block(&av.plates, &ss);
             av.share = if av.pose == Pose::HullDown { turret } else { all };
             let opts = egui::TextureOptions::LINEAR;
             match &mut av.texture {
-                Some(tex) => tex.set(frame.image.clone(), opts),
-                None => av.texture = Some(ui.ctx().load_texture("armor", frame.image.clone(), opts)),
+                Some(tex) => tex.set(std::mem::take(&mut frame.image), opts),
+                None => av.texture = Some(ui.ctx().load_texture("armor", std::mem::take(&mut frame.image), opts)),
+            }
+            if !coarse {
+                av.took = began.elapsed().as_secs_f32();
             }
             av.frame = Some(frame);
             av.drawn = key;

@@ -71,18 +71,27 @@ impl Frame {
     /// Average penetration chance over the visible armor, for (whole tank, turret).
     /// The gun is left out: its barrel would count as armor.
     pub fn through(&self, plates: &[Plate], s: &ShotShell) -> (Option<f64>, Option<f64>) {
+        // with nothing in front, every pixel of a plate has the same chance
+        let plain: Vec<f32> = plates.iter().zip(&self.hits).map(|(p, h)| shot_past_barrel(h, p.thickness, None, None, s).0).collect();
         let (mut all, mut tur) = ((0.0, 0u32), (0.0, 0u32));
-        for y in 0..self.h {
-            for x in 0..self.w {
-                let Some((Some(p), sp, gap)) = self.pick(x, y) else { continue };
-                if plates[p].part == Part::Gun {
-                    continue;
-                }
-                let (chance, _) = shot_past_barrel(&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)), self.barrel_at(x, y), s);
-                all = (all.0 + chance as f64, all.1 + 1);
-                if plates[p].part == Part::Turret {
-                    tur = (tur.0 + chance as f64, tur.1 + 1);
-                }
+        for i in 0..self.primary.len() {
+            if self.primary[i] < 0 {
+                continue;
+            }
+            let p = self.primary[i] as usize;
+            if plates[p].part == Part::Gun {
+                continue;
+            }
+            let chance = if self.spaced[i] < 0 && self.bz[i] == f32::INFINITY {
+                plain[p]
+            } else {
+                let (x, y) = (i % self.w, i / self.w);
+                let Some((_, sp, gap)) = self.pick(x, y) else { continue };
+                shot_past_barrel(&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)), self.barrel_at(x, y), s).0
+            };
+            all = (all.0 + chance as f64, all.1 + 1);
+            if plates[p].part == Part::Turret {
+                tur = (tur.0 + chance as f64, tur.1 + 1);
             }
         }
         let avg = |(sum, n): (f64, u32)| (n > 0).then(|| sum / n as f64);
@@ -101,9 +110,15 @@ impl Frame {
         let mut saves = [0.0; 3];
         for y in 0..self.h {
             for x in 0..self.w {
-                let Some((Some(p), sp, gap)) = self.pick(x, y) else { continue };
+                let i = y * self.w + x;
+                if self.primary[i] < 0 {
+                    continue;
+                }
                 all += 1;
-                let Some(b) = self.barrel_at(x, y) else { continue };
+                if self.bz[i] == f32::INFINITY {
+                    continue;
+                }
+                let (Some((Some(p), sp, gap)), Some(b)) = (self.pick(x, y), self.barrel_at(x, y)) else { continue };
                 covered += 1;
                 let (h, t, sp) = (&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)));
                 let (without, _) = shot_past_barrel(h, t, sp, None, s);
@@ -136,6 +151,57 @@ impl Frame {
     }
 }
 
+/// A plate on screen: corners, box and the size it's divided by.
+struct Tri {
+    id: usize,
+    v: [[f32; 3]; 3],
+    area: f32,
+    x: (usize, usize),
+    y: (usize, usize),
+    layer: Layer,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    Primary,
+    Spaced,
+    Barrel,
+}
+
+/// Threads worth using for a picture this big. Small ones (the guide draws many) stay on one.
+fn threads(pixels: usize) -> usize {
+    if pixels < 150_000 {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+}
+
+/// Runs jobs side by side, the last one on this thread.
+fn side_by_side<J: Send>(mut jobs: Vec<J>, work: impl Fn(J) + Sync) {
+    let mine = jobs.pop();
+    std::thread::scope(|scope| {
+        for j in jobs {
+            let work = &work;
+            scope.spawn(move || work(j));
+        }
+        if let Some(j) = mine {
+            work(j);
+        }
+    });
+}
+
+/// The rows one thread fills in.
+struct Band<'a> {
+    top: usize,
+    primary: &'a mut [i32],
+    spaced: &'a mut [i32],
+    pz: &'a mut [f32],
+    sz: &'a mut [f32],
+    bz: &'a mut [f32],
+    keys: &'a mut [i32],
+    pixels: &'a mut [Color32],
+}
+
 pub fn render(
     plates: &[Plate],
     cam: &Camera,
@@ -146,13 +212,6 @@ pub fn render(
     show: Layers,
 ) -> Frame {
     let n = w * h;
-    let mut primary = vec![-1i32; n];
-    let mut spaced = vec![-1i32; n];
-    let mut pinv = vec![0f32; n]; // 1/z, bigger is closer
-    let mut sinv = vec![0f32; n];
-    let mut barrel = vec![-1i32; n];
-    let mut binv = vec![0f32; n];
-
     let eye = cam.eye();
     let fwd = normalize(sub(cam.target, eye));
     let right = normalize(cross(fwd, [0.0, 1.0, 0.0]));
@@ -171,134 +230,201 @@ pub fn render(
         })
         .collect();
 
-    for (id, p) in plates.iter().enumerate() {
-        let mut sv = [[0f32; 3]; 3]; // screen x, y, 1/z
-        let mut behind = false;
+    let mut tris = Vec::with_capacity(plates.len());
+    'plates: for (id, p) in plates.iter().enumerate() {
+        let mut v = [[0f32; 3]; 3]; // screen x, y, 1/z
         for k in 0..3 {
             let d = sub(p.v[k], eye);
             let z = dot(d, fwd);
             if z < near {
-                behind = true;
-                break;
+                continue 'plates;
             }
-            sv[k] = [w as f32 / 2.0 + dot(d, right) / z * focal, h as f32 / 2.0 - dot(d, up) / z * focal, 1.0 / z];
+            v[k] = [w as f32 / 2.0 + dot(d, right) / z * focal, h as f32 / 2.0 - dot(d, up) / z * focal, 1.0 / z];
         }
-        if behind {
-            continue;
-        }
-        let area = edge(sv[0], sv[1], sv[2]);
+        let area = edge(v[0], v[1], v[2]);
         if area.abs() < 1e-6 {
             continue;
         }
-        let minx = sv.iter().map(|v| v[0]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-        let maxx = sv.iter().map(|v| v[0]).fold(f32::MIN, f32::max).ceil().min(w as f32 - 1.0) as isize;
-        let miny = sv.iter().map(|v| v[1]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-        let maxy = sv.iter().map(|v| v[1]).fold(f32::MIN, f32::max).ceil().min(h as f32 - 1.0) as isize;
-        if maxx < 0 || maxy < 0 {
-            continue;
-        }
-        let (buf, zbuf) = match (p.part, p.spaced) {
-            (Part::Barrel, _) => (&mut barrel, &mut binv),
-            (_, true) => (&mut spaced, &mut sinv),
-            _ => (&mut primary, &mut pinv),
+        let range = |k: usize, size: usize| {
+            let lo = v.iter().map(|v| v[k]).fold(f32::MAX, f32::min).floor().max(0.0);
+            let hi = v.iter().map(|v| v[k]).fold(f32::MIN, f32::max).ceil().min(size as f32 - 1.0);
+            (hi >= lo).then_some((lo as usize, hi as usize))
         };
-        for y in miny..=maxy as usize {
-            for x in minx..=maxx as usize {
-                let pt = [x as f32 + 0.5, y as f32 + 0.5, 0.0];
-                let w0 = edge(sv[1], sv[2], pt) / area;
-                let w1 = edge(sv[2], sv[0], pt) / area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                    continue;
-                }
-                let inv = w0 * sv[0][2] + w1 * sv[1][2] + w2 * sv[2][2];
-                let i = y * w + x;
-                if inv > zbuf[i] {
-                    zbuf[i] = inv;
-                    buf[i] = id as i32;
-                }
-            }
-        }
+        let (Some(x), Some(y)) = (range(0, w), range(1, h)) else { continue };
+        let layer = match (p.part, p.spaced) {
+            (Part::Barrel, _) => Layer::Barrel,
+            (_, true) => Layer::Spaced,
+            _ => Layer::Primary,
+        };
+        tris.push(Tri { id, v, area, x, y, layer });
     }
 
-    let pz: Vec<f32> = pinv.iter().map(|v| if *v > 0.0 { 1.0 / v } else { f32::INFINITY }).collect();
-    let sz: Vec<f32> = sinv.iter().map(|v| if *v > 0.0 { 1.0 / v } else { f32::INFINITY }).collect();
-
-    let bz: Vec<f32> = binv.iter().map(|v| if *v > 0.0 { 1.0 / v } else { f32::INFINITY }).collect();
     let barrel_mm = plates.iter().find(|p| p.part == Part::Barrel).map(|p| p.thickness).unwrap_or(0.0);
     let max_thick = plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(1.0, f32::max);
     let light = |id: usize| -> f32 { 0.55 + 0.45 * hits[id].angle.cos() };
-    let mut pixels = vec![Color32::from_rgb(22, 25, 30); n];
-    for i in 0..n {
-        let p = (primary[i] >= 0).then_some(primary[i] as usize);
-        let sp = (spaced[i] >= 0 && sz[i] < pz[i]).then_some(spaced[i] as usize);
-        let mut c: Option<[f32; 3]> = None;
-        let next = pz[i].min(sz[i]);
-        let past = (bz[i].is_finite() && bz[i] <= next).then(|| (barrel_mm, if next.is_finite() { next - bz[i] } else { 0.0 }));
-        if let Some(p) = p.filter(|_| show.primary) {
-            let rgb = match mode {
-                ColorMode::Penetration => {
-                    let gap = if sp.is_some() { pz[i] - sz[i] } else { 0.0 };
-                    let spaced_hit = sp.map(|j| (&hits[j], gap));
-                    let (chance, splash) = shot_past_barrel(&hits[p], plates[p].thickness, spaced_hit, past, s);
-                    pen_color(chance, splash, &hits[p], sp.is_some() || past.is_some(), s.ricochet)
-                }
-                ColorMode::Heat => match to_beat(&hits[p], sp.map(|j| &hits[j]), past.map(|b| b.0)) {
-                    Some(mm) => heat_color(mm / s.pen.max(1.0)),
-                    None => BOUNCE,
-                },
-                ColorMode::Thickness => heat(plates[p].thickness / max_thick),
-            };
-            c = Some(scale(rgb, light(p)));
-        }
-        if let (Some(j), true) = (sp, show.spaced) {
-            let steel = scale([0.62, 0.68, 0.82], light(j));
-            c = Some(match c {
-                Some(under) => mix(under, steel, 0.55),
-                None => steel,
-            });
-        }
-        // the barrel is see-through, tinted like brass, so the result behind it shows
-        if past.is_some() {
-            let brass = scale([0.95, 0.80, 0.45], 0.45 + 0.55 * hits[barrel[i] as usize].angle.cos());
-            c = Some(match c {
-                Some(under) => mix(under, brass, 0.38),
-                None => brass,
-            });
-        }
-        if let Some(c) = c {
-            pixels[i] = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
-        }
-    }
-
-    // dark outlines where one plate meets another, so plates read as plates
-    let key = |i: usize| -> i64 {
-        let id = if bz[i].is_finite() && bz[i] <= pz[i].min(sz[i]) {
-            barrel[i]
-        } else if show.spaced && spaced[i] >= 0 && sz[i] < pz[i] {
-            spaced[i]
-        } else if show.primary {
-            primary[i]
-        } else {
-            -1
+    // color of a plate, given the spaced plate (and gap) and the barrel in front of it
+    let color = |p: usize, sp: Option<(usize, f32)>, past: Option<(f32, f32)>| -> [f32; 3] {
+        let rgb = match mode {
+            ColorMode::Penetration => {
+                let (chance, splash) = shot_past_barrel(&hits[p], plates[p].thickness, sp.map(|(j, gap)| (&hits[j], gap)), past, s);
+                pen_color(chance, splash, &hits[p], sp.is_some() || past.is_some(), s.ricochet)
+            }
+            ColorMode::Heat => match to_beat(&hits[p], sp.map(|(j, _)| &hits[j]), past.map(|b| b.0)) {
+                Some(mm) => heat_color(mm / s.pen.max(1.0)),
+                None => BOUNCE,
+            },
+            ColorMode::Thickness => heat(plates[p].thickness / max_thick),
         };
-        if id < 0 { -1 } else { plates[id as usize].part as i64 * 100_000 + plates[id as usize].armor_id as i64 }
+        scale(rgb, light(p))
     };
-    let mut outline = vec![false; n];
-    for y in 0..h.saturating_sub(1) {
-        for x in 0..w.saturating_sub(1) {
-            let i = y * w + x;
-            let k = key(i);
-            if k != key(i + 1) || k != key(i + w) {
-                outline[i] = true;
+    let paint = |c: [f32; 3]| Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+    // most pixels have nothing in front, so those colors are worked out once per plate
+    let plain: Vec<Color32> = (0..plates.len()).map(|p| paint(color(p, None, None))).collect();
+    let group: Vec<i32> = plates.iter().map(|p| p.part as i32 * 100_000 + p.armor_id as i32).collect();
+
+    let mut primary = vec![-1i32; n];
+    let mut spaced = vec![-1i32; n];
+    let mut pz = vec![0f32; n];
+    let mut sz = vec![0f32; n];
+    let mut bz = vec![0f32; n];
+    let mut keys = vec![-1i32; n];
+    let mut pixels = vec![Color32::from_rgb(22, 25, 30); n];
+
+    let fill = |b: Band| {
+        let rows = b.primary.len() / w;
+        let mut barrel = vec![-1i32; b.primary.len()];
+        // while drawing, the z buffers hold 1/z: bigger is closer
+        for t in &tris {
+            let (y0, y1) = (t.y.0.max(b.top), (t.y.1 + 1).min(b.top + rows));
+            if y0 >= y1 {
+                continue;
+            }
+            let (buf, zbuf): (&mut [i32], &mut [f32]) = match t.layer {
+                Layer::Primary => (b.primary, b.pz),
+                Layer::Spaced => (b.spaced, b.sz),
+                Layer::Barrel => (&mut barrel, b.bz),
+            };
+            let v = &t.v;
+            let inv_area = 1.0 / t.area;
+            // each corner's weight changes by a fixed step from one pixel to the next
+            let step0 = -(v[2][1] - v[1][1]) * inv_area;
+            let step1 = -(v[0][1] - v[2][1]) * inv_area;
+            for y in y0..y1 {
+                let start = [t.x.0 as f32 + 0.5, y as f32 + 0.5, 0.0];
+                let (a0, a1) = (edge(v[1], v[2], start) * inv_area, edge(v[2], v[0], start) * inv_area);
+                let (a2, step2) = (1.0 - a0 - a1, -step0 - step1);
+                // the part of the row inside the plate, a pixel wider to be safe
+                let (mut from, mut to) = (0.0f32, (t.x.1 - t.x.0) as f32);
+                for (a, step) in [(a0, step0), (a1, step1), (a2, step2)] {
+                    if step > 1e-9 {
+                        from = from.max((-a / step).floor() - 1.0);
+                    } else if step < -1e-9 {
+                        to = to.min((-a / step).ceil() + 1.0);
+                    } else if a < -1e-3 {
+                        to = -1.0;
+                    }
+                }
+                if from > to {
+                    continue;
+                }
+                let (from, to) = (from as usize, to as usize);
+                let row = (y - b.top) * w + t.x.0;
+                let depth = a0 * v[0][2] + a1 * v[1][2] + a2 * v[2][2];
+                let deeper = step0 * v[0][2] + step1 * v[1][2] + step2 * v[2][2];
+                let ids = &mut buf[row + from..=row + to];
+                let zs = &mut zbuf[row + from..=row + to];
+                for (k, (id, z)) in ids.iter_mut().zip(zs).enumerate() {
+                    let k = (from + k) as f32;
+                    let inside = (a0 + step0 * k >= 0.0) & (a1 + step1 * k >= 0.0) & (a2 + step2 * k >= 0.0);
+                    let inv = depth + deeper * k;
+                    if inside & (inv > *z) {
+                        *z = inv;
+                        *id = t.id as i32;
+                    }
+                }
             }
         }
-    }
-    for i in 0..n {
-        if outline[i] {
-            let c = pixels[i];
-            pixels[i] = Color32::from_rgb(c.r() / 3, c.g() / 3, c.b() / 3);
+
+        for i in 0..b.primary.len() {
+            let far = |v: f32| if v > 0.0 { 1.0 / v } else { f32::INFINITY };
+            if b.primary[i] < 0 && b.spaced[i] < 0 && barrel[i] < 0 {
+                (b.pz[i], b.sz[i], b.bz[i]) = (f32::INFINITY, f32::INFINITY, f32::INFINITY);
+                continue;
+            }
+            let (pz, sz, bz) = (far(b.pz[i]), far(b.sz[i]), far(b.bz[i]));
+            (b.pz[i], b.sz[i], b.bz[i]) = (pz, sz, bz);
+            let p = (b.primary[i] >= 0).then_some(b.primary[i] as usize);
+            let sp = (b.spaced[i] >= 0 && sz < pz).then_some(b.spaced[i] as usize);
+            let next = pz.min(sz);
+            let past = (bz.is_finite() && bz <= next).then(|| (barrel_mm, if next.is_finite() { next - bz } else { 0.0 }));
+
+            let front = if past.is_some() {
+                barrel[i]
+            } else if let (Some(j), true) = (sp, show.spaced) {
+                j as i32
+            } else if show.primary {
+                b.primary[i]
+            } else {
+                -1
+            };
+            if front >= 0 {
+                b.keys[i] = group[front as usize];
+            }
+
+            if let (Some(p), None, None, true) = (p, sp, past, show.primary) {
+                b.pixels[i] = plain[p];
+                continue;
+            }
+            let mut c = p.filter(|_| show.primary).map(|p| color(p, sp.map(|j| (j, pz - sz)), past));
+            if let (Some(j), true) = (sp, show.spaced) {
+                let steel = scale([0.62, 0.68, 0.82], light(j));
+                c = Some(match c {
+                    Some(under) => mix(under, steel, 0.55),
+                    None => steel,
+                });
+            }
+            // the barrel is see-through, tinted like brass, so the result behind it shows
+            if past.is_some() {
+                let brass = scale([0.95, 0.80, 0.45], 0.45 + 0.55 * hits[barrel[i] as usize].angle.cos());
+                c = Some(match c {
+                    Some(under) => mix(under, brass, 0.38),
+                    None => brass,
+                });
+            }
+            if let Some(c) = c {
+                b.pixels[i] = paint(c);
+            }
         }
+    };
+
+    let count = threads(n);
+    if n > 0 {
+        // more bands than threads: the tank isn't spread evenly over the rows
+        let bands = if count == 1 { 1 } else { count * 4 };
+        let size = h.div_ceil(bands) * w;
+        let mut jobs: Vec<Vec<Band>> = (0..count).map(|_| vec![]).collect();
+        let slices = primary.chunks_mut(size).zip(spaced.chunks_mut(size)).zip(pz.chunks_mut(size)).zip(sz.chunks_mut(size)).zip(bz.chunks_mut(size)).zip(keys.chunks_mut(size)).zip(pixels.chunks_mut(size));
+        for (k, ((((((primary, spaced), pz), sz), bz), keys), pixels)) in slices.enumerate() {
+            jobs[k % count].push(Band { top: k * size / w, primary, spaced, pz, sz, bz, keys, pixels });
+        }
+        side_by_side(jobs, |bands| bands.into_iter().for_each(&fill));
+
+        // dark outlines where one plate meets another, so plates read as plates
+        let size = h.div_ceil(count) * w;
+        let jobs = pixels.chunks_mut(size).enumerate().map(|(k, p)| (k * size, p)).collect();
+        side_by_side(jobs, |(at, pixels): (usize, &mut [Color32])| {
+            for (row, line) in pixels.chunks_mut(w).enumerate() {
+                let i = at + row * w;
+                let Some(below) = keys.get(i + w..i + 2 * w) else { break };
+                let here = &keys[i..i + w];
+                for x in 0..w - 1 {
+                    if (here[x] != here[x + 1]) | (here[x] != below[x]) {
+                        let c = line[x];
+                        line[x] = Color32::from_rgb(c.r() / 3, c.g() / 3, c.b() / 3);
+                    }
+                }
+            }
+        });
     }
 
     Frame { w, h, image: ColorImage::new([w, h], pixels), primary, spaced, pz, sz, hits, bz, barrel: barrel_mm }
@@ -367,4 +493,44 @@ pub fn heat(t: f32) -> [f32; 3] {
     let x = t * 3.0;
     let k = (x.floor() as usize).min(2);
     mix(stops[k], stops[k + 1], x - k as f32)
+}
+
+#[cfg(test)]
+mod speed {
+    use super::*;
+
+    /// Run with --release. Turns three tanks in a big window and times each step.
+    /// FRAMES=dir saves the pictures, to compare before and after a change.
+    #[test]
+    fn turning_a_tank() {
+        let Ok(install) = std::env::var("BLITZ_PATH") else { return };
+        let install = std::path::Path::new(&install);
+        let db = crate::data::load(install).unwrap();
+        for key in ["IS-7", "E-100", "A116_XM551"] {
+            let t = db.tanks.iter().find(|t| t.key == key).unwrap();
+            let raw = crate::armor::load_raw(install, t).unwrap();
+            let l = t.top_loadout();
+            let plates = crate::armor::assemble(&raw, t, l, 1.0);
+            let s = ShotShell { pen: 251.0, caliber: 130.0, normalization: 5f32.to_radians(), ricochet: 70f32.to_radians(), explosive: false, he: false, damage: 460.0, explosion_radius: 0.0 };
+            for (dist, zoom) in [(14.0, "whole tank"), (5.0, "zoomed in")] {
+                let (mut draw, mut stats) = (0.0, 0.0);
+                const N: u32 = 24;
+                for k in 0..N {
+                    let cam = Camera { yaw: k as f32 * 0.26, pitch: 0.3, dist, target: [0.0, 1.2, 0.0], fov: 0.6 };
+                    let a = std::time::Instant::now();
+                    let f = render(&plates, &cam, 1258, 926, &s, ColorMode::Heat, Layers { primary: true, spaced: true });
+                    draw += a.elapsed().as_secs_f64();
+                    let a = std::time::Instant::now();
+                    let r = (f.through(&plates, &s), f.block(&plates, &s).covers);
+                    stats += a.elapsed().as_secs_f64();
+                    if let Ok(d) = std::env::var("FRAMES") {
+                        let bytes: Vec<u8> = f.image.pixels().iter().flat_map(|c| c.to_array()).collect();
+                        std::fs::write(format!("{d}/{key}-{dist}-{k}.raw"), bytes).unwrap();
+                        std::fs::write(format!("{d}/{key}-{dist}-{k}.txt"), format!("{r:?}")).unwrap();
+                    }
+                }
+                println!("{key:<12} {zoom:<11} draw {:5.1} ms, numbers {:5.1} ms", draw * 1e3 / N as f64, stats * 1e3 / N as f64);
+            }
+        }
+    }
 }
