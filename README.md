@@ -10,7 +10,7 @@
 
 **every wotb tank stat. offline. one exe.**
 
-ur pc already has all the data. it's sitting in ur blitz folder. so why open a website that needs servers + donations to stay alive? this just reads the game files directly and shows u everything. no server, no internet, no account. new patch drops? reopen the app, done.
+ur pc already has all the data. it's sitting in ur blitz folder, so this just reads it. no server, no internet, no account. new patch drops? reopen the app, done.
 
 think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app that lives on ur pc. built w/ Claude.
 
