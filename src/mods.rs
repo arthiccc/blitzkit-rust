@@ -47,6 +47,10 @@ pub struct Mods {
     /// consumables: cooldown divider and duration multiplier
     pub cooldown_speed: f64,
     pub duration_f: f64,
+    /// how much faster modules get fixed (Toolbox, Protective Kit)
+    pub repair_f: f64,
+    /// what the Repairs crew skill adds to that when maxed, 0.28 = +28%
+    pub repair_skill: f64,
 }
 
 impl Default for Mods {
@@ -78,6 +82,8 @@ impl Default for Mods {
             damage_f: 1.0,
             cooldown_speed: 1.0,
             duration_f: 1.0,
+            repair_f: 1.0,
+            repair_skill: 0.0,
         }
     }
 }
@@ -198,9 +204,11 @@ impl Item {
                     "shotDispersionAngleFactor" => m.dispersion_f *= f,
                     "armorHomogenizationFactor" => m.armor_f *= f,
                     "equipmentDurationFactor" => m.duration_f *= f,
+                    "repairSpeedFactor" => m.repair_f *= f,
                     _ => {}
                 }
             }
+            "SafetySet" => m.repair_f *= 1.0 + self.v("repairSpeedIncrease") / 100.0,
             "Stimulator" => m.crew_pct += self.v("crewLevelIncrease"),
             "StaticAdditiveDevice" if self.attribute == "crewLevelIncrease" => m.crew_pct += self.v("value"),
             "StaticAdditiveDevice" if self.attribute == "equipmentReloadBoost" => m.cooldown_speed += self.v("value"),
@@ -288,6 +296,8 @@ pub struct Catalog {
     pub provisions: Vec<Item>,
     /// module or crew member -> chance that a shell passing through damages it
     pub hit_chance: HashMap<String, f64>,
+    /// extra repair speed from the maxed Repairs skill
+    pub repair_skill: f64,
     /// skills tanks get in special modes, by key
     pub skills: HashMap<String, Item>,
     /// combat role -> the skills it brings
@@ -348,7 +358,7 @@ impl Catalog {
     }
 
     pub fn build(&self, t: &Tank, setup: &Setup) -> Mods {
-        let mut m = Mods::default();
+        let mut m = Mods { repair_skill: self.repair_skill, ..Mods::default() };
         if let Some(preset) = self.preset_for(t) {
             for (lvl, row) in preset.iter().enumerate() {
                 for (cat, pair) in row.iter().enumerate() {
@@ -427,6 +437,14 @@ pub fn load_catalog(common: &Path, strings: &Strings) -> (Catalog, Vec<String>) 
                 }
             }
         }
+    }
+    // crew skills go up to level 7
+    if let Some(src) = common.parent().and_then(Path::parent).and_then(|p| dvpl::read_string(&p.join("tankmen").join("avatar.xml.dvpl")).ok()) {
+        let level = Document::parse(&src).ok().and_then(|doc| {
+            let skill = doc.descendants().find(|n| n.has_tag_name("repairSpeedFactorPerLevel"))?;
+            skill.text()?.trim().parse::<f64>().ok()
+        });
+        cat.repair_skill = 7.0 * level.unwrap_or(0.0);
     }
     // only the regular-battle lists; event modes have their own files
     if let Some(src) = read("consumables/common.xml") {

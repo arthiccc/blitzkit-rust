@@ -46,6 +46,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - whole page fits on a 1080p screen, no scrolling
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
+- track repair time, w/ + w/o the maxed Repairs skill, same as the garage
 - every stat ranked vs same tier + class, same tier, or all tanks
 
 **armor inspector**
@@ -138,7 +139,7 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 
 - best setup is math from the tank's own numbers + its armor model shot w/ the tier's middle gun. not winrate data, not what pros run. where the numbers can't decide it's a rule of thumb
 - numbers = base game values + whatever equipment/provisions/consumables u pick
-- numbers assume a 100% crew, food + vents count. crew skills not in yet, so garage numbers can be ~1% off
+- numbers assume a 100% crew, food + vents count. crew skills not in yet (only Repairs, for track repair time), so garage numbers can be ~1% off
 - module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead, w/ a link to wotinspector
 - autoreloader dpm = long fight, always firing the shell that comes back fastest
 - mechanics aren't listed per tank in the files, so each one is found by the data behind it. track regenerator + werewolf defense have no data, those 2 are set by name. low tier autocannons that fire 2 per press count as double shot

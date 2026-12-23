@@ -66,6 +66,7 @@ pub const MENU: [(&str, &[Stat]); 4] = [
             ("camo_move", "Camo moving", First),
             ("camo_shot", "Camo shooting", First),
             ("fire", "Fire chance", First),
+            ("repair", "Track repair", First),
         ],
     ),
     ("Economy", &[("credits", "Credit coefficient", First), ("enriched", "Credits enriched", First)]),

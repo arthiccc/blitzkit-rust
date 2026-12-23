@@ -129,6 +129,12 @@ pub fn rows(t: &Tank, s: &Stats) -> Vec<Row> {
     push(Survivability, "hull_hp", "Hull", t.hull_hp, 0, "", Higher, true);
     push(Survivability, "turret_hp", "Turret", s.turret.hp, 0, "", Higher, true);
     push(Survivability, "fire", "Fire chance", s.fire_chance * 100.0, 0, "%", Lower, false);
+    if s.track_repair > 0.0 {
+        push(Survivability, "repair", "Track repair", s.track_repair, 2, " s", Lower, false);
+        if let Some(r) = s.track_repair_skilled {
+            push(Survivability, "repair_skill", "Repairs skill maxed", r, 2, " s", Lower, true);
+        }
+    }
     push(Survivability, "view", "View range", s.view_range, 0, " m", Higher, false);
     push(Survivability, "camo_still", "Camo still", s.camo_still * 100.0, 2, "%", Higher, false);
     push(Survivability, "camo_move", "Camo moving", s.camo_moving * 100.0, 2, "%", Higher, false);

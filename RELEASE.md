@@ -19,7 +19,12 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 - added a Tracks toggle, off = see the hull behind them
 - "x% of hits go in", best angle and the tank guides now count tracks
 
+**[ tankopedia ]**
+- added track repair time, w/ and w/o the maxed Repairs skill
+- Toolbox and Protective Kit now show the seconds they save
+
 **[ tank list ]**
+- added sort by track repair
 - fixed "test / removed" only adding tanks to the list. it now shows just those
 
 ## from 0.2.1

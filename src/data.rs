@@ -331,6 +331,8 @@ pub struct Chassis {
     pub hull_position: [f32; 3],
     pub track_armor: f64,
     pub hp: f64,
+    /// seconds until a broken track drives again, with nothing speeding it up
+    pub repair: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -433,6 +435,10 @@ pub struct Stats<'a> {
     pub camo_shot_still: f64,
     pub camo_shot_moving: f64,
     pub fire_chance: f64,
+    /// seconds until a broken track drives again
+    pub track_repair: f64,
+    /// the same with the crew's Repairs skill maxed
+    pub track_repair_skilled: Option<f64>,
 }
 
 impl Tank {
@@ -603,6 +609,8 @@ impl Tank {
             camo_shot_still: camo_still * gun.invis_at_shot,
             camo_shot_moving: camo_moving * gun.invis_at_shot,
             fire_chance: engine.fire_chance,
+            track_repair: chassis.repair / m.repair_f,
+            track_repair_skilled: (m.repair_skill > 0.0).then(|| chassis.repair / m.repair_f / (1.0 + m.repair_skill)),
         })
     }
 }
@@ -1174,6 +1182,11 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 hull_position: vec3(mtext(c, s, "hullPosition")),
                 track_armor: mpath(c, s, "armor", "leftTrack").unwrap_or(0.0),
                 hp: mnum(c, s, "maxHealth").unwrap_or(0.0),
+                // it works again at this much health
+                repair: match (mnum(c, s, "hysteresisHealth"), mnum(c, s, "healthRegenPerSec")) {
+                    (Some(hp), Some(speed)) if speed > 0.0 => hp / speed,
+                    _ => 0.0,
+                },
             }
         })
         .collect();
@@ -1283,6 +1296,30 @@ mod tests {
 
     /// Runs against a real install: `BLITZ_PATH=... cargo test -- --nocapture`
     /// Dragged guns stop where the game's own limits are.
+    /// Ho-Ri Type III in the garage of game 11.22, crew skills maxed: 4.06 s with both
+    /// fitted, and the game says Toolbox takes off 0.81 s, Protective Kit 0.40 s.
+    #[test]
+    fn track_repair_matches_the_game() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = load(Path::new(&p)).unwrap();
+        let t = db.tanks.iter().find(|t| t.key == "J20_Ho_Ri_type3").unwrap();
+        let time = |toolbox: bool, kit: bool| {
+            let mut m = db.catalog.build(t, &Default::default());
+            if toolbox {
+                db.catalog.devices["toolbox"].apply(&mut m);
+            }
+            if kit {
+                db.catalog.provisions.iter().find(|i| i.key == "safety_set").unwrap().apply(&mut m);
+            }
+            (t.stats(t.top_loadout(), &m).unwrap().track_repair_skilled.unwrap() * 100.0).round() as i32
+        };
+        assert_eq!(time(true, true), 406);
+        assert_eq!(time(false, true) - 406, 81);
+        assert_eq!(time(true, false) - 406, 40);
+        let without: Vec<_> = db.tanks.iter().filter(|t| t.chassis.iter().any(|c| c.repair <= 0.0)).map(|t| &t.name).collect();
+        println!("no repair time: {without:?}");
+    }
+
     #[test]
     fn real_gun_limits() {
         let Ok(p) = std::env::var("BLITZ_PATH") else { return };
