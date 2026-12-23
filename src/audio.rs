@@ -1,15 +1,13 @@
-//! Plays one clip at a time. The Android app has no sound files, so it has no player.
+//! Plays one clip at a time.
 
 use std::num::NonZero;
 
-#[cfg(not(target_os = "android"))]
 pub struct Output {
     /// playback stops when this goes away
     _device: rodio::MixerDeviceSink,
     player: rodio::Player,
 }
 
-#[cfg(not(target_os = "android"))]
 impl Output {
     pub fn open() -> Result<Self, String> {
         let mut device = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("Couldn't open your speakers: {e}"))?;
@@ -32,20 +30,4 @@ impl Output {
     pub fn set_volume(&self, volume: f32) {
         self.player.set_volume(volume);
     }
-}
-
-#[cfg(target_os = "android")]
-pub struct Output;
-
-#[cfg(target_os = "android")]
-impl Output {
-    pub fn open() -> Result<Self, String> {
-        Err("Crew voices are only in the desktop app".into())
-    }
-    pub fn play(&self, _: Vec<f32>, _: NonZero<u32>, _: f32) {}
-    pub fn busy(&self) -> bool {
-        false
-    }
-    pub fn stop(&self) {}
-    pub fn set_volume(&self, _: f32) {}
 }

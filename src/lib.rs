@@ -19,7 +19,6 @@ mod raster;
 mod replay;
 mod mods;
 mod paint;
-mod phone;
 mod rows;
 mod search;
 mod skins;
@@ -57,18 +56,11 @@ pub fn options() -> eframe::NativeOptions {
     }
 }
 
-/// The app's own folders on a phone.
-pub struct Phone {
-    /// reachable over USB: the pack gets copied here
-    pub drop: PathBuf,
-    pub home: PathBuf,
+pub fn run(options: eframe::NativeOptions) -> eframe::Result {
+    eframe::run_native("blitzkit-rust", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
-pub fn run(options: eframe::NativeOptions, phone: Option<Phone>) -> eframe::Result {
-    eframe::run_native("blitzkit-rust", options, Box::new(|cc| Ok(Box::new(App::new(cc, phone)))))
-}
-
-/// Windows narrower than this get the phone layout.
+/// Windows narrower than this show one page at a time.
 const NARROW: f32 = 760.0;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -123,13 +115,8 @@ struct App {
     focus: Option<garage::Focus>,
     guide: GuideState,
     battles: battles::Battles,
-    /// set in the Android app
-    phone: Option<Phone>,
     /// narrow window: one page at a time, and this one is the list
     list_open: bool,
-    /// result of making a phone pack
-    packing: Option<Receiver<String>>,
-    pack_note: Option<String>,
 }
 
 /// The guide for the open tank, redone when the tank, its modules or the goal change.
@@ -197,7 +184,6 @@ struct ArmorView {
     textured: bool,
     /// its camo, as a place in `Db::camos`
     camo: Option<usize>,
-    show_marks: bool,
     look: Look,
 }
 
@@ -206,8 +192,6 @@ struct ArmorView {
 struct Look {
     /// (tank, whether its model is in this install)
     there: Option<(usize, bool)>,
-    /// that tank's fire and exhaust points
-    marks: Vec<skins::Mark>,
     /// tank, turret, gun and camo the model is for
     key: String,
     loading: Option<Receiver<Result<skins::Model, String>>>,
@@ -228,7 +212,7 @@ struct Tour {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, phone: Option<Phone>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
         garage::theme(&cc.egui_ctx);
         let saved = cc.storage.and_then(|s| s.get_string("install_path"));
         #[cfg(debug_assertions)]
@@ -239,10 +223,7 @@ impl App {
             .unwrap_or_default();
 
         let mut app = App {
-            phone,
             list_open: true,
-            packing: None,
-            pack_note: None,
             path,
             db: None,
             loading: None,
@@ -282,7 +263,6 @@ impl App {
                 plates: vec![],
                 textured: false,
                 camo: None,
-                show_marks: true,
                 look: Look::default(),
             },
             voices: None,
@@ -302,9 +282,7 @@ impl App {
         if std::env::var("BLITZKIT_TOUR").is_ok() {
             app.tour = Some(Tour { start: None, done: 0, scroll: None });
         }
-        if app.phone.is_some() {
-            app.start_phone(&cc.egui_ctx);
-        } else if !app.path.is_empty() {
+        if !app.path.is_empty() {
             app.start_load(&cc.egui_ctx);
         }
         app
@@ -322,55 +300,7 @@ impl App {
         self.error = None;
     }
 
-    /// Takes in a new pack if there is one, then loads the unpacked game files.
-    fn start_phone(&mut self, ctx: &egui::Context) {
-        let Some(p) = &self.phone else { return };
-        let (tx, rx) = channel();
-        let (drop, home) = (p.drop.clone(), p.home.clone());
-        let game = home.join("game");
-        self.path = game.display().to_string();
-        self.battles.folder = game.join("replays").display().to_string();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let db = phone::unpack(&drop, &home).and_then(|g| match g {
-                Some(g) => data::load(&g),
-                None => Err(String::new()),
-            });
-            let _ = tx.send(db);
-            ctx.request_repaint();
-        });
-        self.loading = Some(rx);
-        self.error = None;
-    }
-
-    /// Writes the pack for the Android app in the background.
-    fn start_pack(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = channel();
-        let install = PathBuf::from(self.path.trim());
-        let replays: Vec<PathBuf> = library::own_replays(&self.battles.folder).into_iter().take(100).collect();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let to = phone::target();
-            let note = match phone::pack(&install, &replays, &to) {
-                Ok((_, size)) => format!(
-                    "Saved {} ({} MB, {} of your replays). Copy it to the phone over USB, into Android/data/io.github.arthiccc.blitzkit/files, then open the app there.",
-                    to.display(),
-                    size / 1_000_000,
-                    replays.len()
-                ),
-                Err(e) => e,
-            };
-            let _ = tx.send(note);
-            ctx.request_repaint();
-        });
-        self.packing = Some(rx);
-    }
-
     fn poll_load(&mut self) {
-        if let Some(note) = self.packing.as_ref().and_then(|p| p.try_recv().ok()) {
-            self.packing = None;
-            self.pack_note = Some(note);
-        }
         let Some(rx) = &self.loading else { return };
         if let Ok(res) = rx.try_recv() {
             self.loading = None;
@@ -543,9 +473,7 @@ impl eframe::App for App {
         self.poll_load();
         self.run_tour(ui.ctx());
         let narrow = ui.available_width() < NARROW;
-        if self.phone.is_none() {
-            self.top_bar(ui);
-        }
+        self.top_bar(ui);
         self.battles_update(ui.ctx());
         if self.db.is_some() {
             if narrow {
@@ -561,31 +489,6 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             if self.loading.is_some() {
                 ui.centered_and_justified(|ui| ui.spinner());
-                return;
-            }
-            if let (Some(p), true) = (&self.phone, self.db.is_none()) {
-                let folder = p.drop.display().to_string();
-                ui.add_space(24.0);
-                ui.heading("Get the tank data from your PC");
-                ui.add_space(8.0);
-                for (n, step) in [
-                    "On the PC, open BlitzKit Rust and press \"For phone\" at the top. It saves blitzkit-phone.zip in Downloads.".to_string(),
-                    format!("Plug the phone in over USB (file transfer) and copy that file to:\n{folder}"),
-                    "Come back here and press Load.".to_string(),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    ui.label(format!("{}.  {step}", n + 1));
-                    ui.add_space(6.0);
-                }
-                if let Some(e) = &self.error {
-                    ui.colored_label(Color32::LIGHT_RED, e);
-                }
-                if ui.add_sized([120.0, 40.0], egui::Button::new("Load")).clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.start_phone(&ctx);
-                }
                 return;
             }
             if self.db.is_none() {
@@ -752,12 +655,6 @@ impl App {
                         None => self.error = Some("Couldn't find the game. Paste the folder path instead.".into()),
                     }
                 }
-                if self.db.is_some() {
-                    let button = ui.add_enabled(self.packing.is_none(), egui::Button::new(if self.packing.is_some() { "Packing..." } else { "For phone" }));
-                    if button.on_hover_text("Packs the tank data and your newest 100 replays into one file for the Android app").clicked() {
-                        self.start_pack(&ctx);
-                    }
-                }
                 if let Some(db) = &self.db {
                     if !db.warnings.is_empty() {
                         ui.toggle_value(&mut self.show_warnings, format!("{} warnings", db.warnings.len()));
@@ -766,15 +663,6 @@ impl App {
             });
             if let Some(e) = &self.error {
                 ui.colored_label(Color32::LIGHT_RED, e);
-            }
-            if let Some(note) = &self.pack_note {
-                let close = ui.horizontal_wrapped(|ui| {
-                    ui.label(note);
-                    ui.small_button("ok").clicked()
-                });
-                if close.inner {
-                    self.pack_note = None;
-                }
             }
             if self.show_warnings {
                 if let Some(db) = &self.db {
@@ -792,19 +680,13 @@ impl App {
         ui.selectable_value(&mut self.tab, Tab::Tankopedia, "Tankopedia");
         ui.selectable_value(&mut self.tab, Tab::Armor, "Armor");
         ui.selectable_value(&mut self.tab, Tab::Compare, format!("Compare ({})", self.compare.len()));
-        if self.phone.is_none() {
-            ui.selectable_value(&mut self.tab, Tab::Voices, "Crew voices");
-        }
+        ui.selectable_value(&mut self.tab, Tab::Voices, "Crew voices");
         ui.selectable_value(&mut self.tab, Tab::Replays, "Replays");
         ui.selectable_value(&mut self.tab, Tab::Maps, "Maps");
     }
 
     /// Tabs in one scrolling line, and the way back to the list.
     fn small_bar(&mut self, ui: &mut egui::Ui) {
-        // the phone's back button too
-        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
-            self.list_open = true;
-        }
         egui::Panel::top("small tabs").show(ui, |ui| {
             egui::ScrollArea::horizontal().show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1056,7 +938,7 @@ impl App {
             // ------------------------------------------------ shells
             ui.add_space(6.0);
             ui.strong("Shells");
-            // wider than a phone: it slides sideways there
+            // wider than a narrow window: it slides sideways there
             egui::ScrollArea::horizontal().id_salt("shells").show(ui, |ui| egui::Grid::new("shells").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["Type", "Name", "Damage", "Module", "Pen", "Pen 500 m", "Velocity", "Normal.", "Ricochet", "Range"] {
                     ui.label(RichText::new(h).weak());
@@ -1213,7 +1095,6 @@ impl App {
             _ => {
                 let yes = skins::available(&install, t);
                 av.look.there = Some((i, yes));
-                av.look.marks = if yes { skins::marks(&install, t) } else { vec![] };
                 yes
             }
         };
@@ -1306,9 +1187,6 @@ impl App {
                 ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
                 ui.toggle_value(&mut av.show_gun, "Mantlet");
                 ui.toggle_value(&mut av.show_barrel, "Barrel").on_hover_text("The barrel's real hitbox. Off = as if shells passed right through it.");
-            }
-            if !av.look.marks.is_empty() {
-                ui.toggle_value(&mut av.show_marks, "Fire + exhaust").on_hover_text("Where the model puts the game's fire and exhaust effects. These are effect points, not module hitboxes. Hollow = the tank is in front of it.");
             }
             ui.separator();
             // the tank faces -Z, so "front" puts the camera at yaw 180
@@ -1510,9 +1388,6 @@ impl App {
             p.text(rect.min + egui::vec2(12.0, 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(26.0), Color32::WHITE);
             p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", egui::FontId::proportional(12.0), Color32::from_gray(130));
             camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, true);
-            if av.show_marks {
-                show_marks(&p, rect, av.cam.as_ref().unwrap(), &av.look.marks, &av.plates, resp.hover_pos());
-            }
             return;
         }
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
@@ -1571,9 +1446,6 @@ impl App {
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
 
         camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, false);
-        if av.show_marks && show_marks(&p, rect, av.cam.as_ref().unwrap(), &av.look.marks, &av.plates, resp.hover_pos()) {
-            return;
-        }
 
         // ---- readout next to the mouse
         let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) else { return };
@@ -1724,64 +1596,6 @@ impl Look {
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
     }
-}
-
-/// How far along a ray a triangle is.
-fn ray_hits(from: [f32; 3], dir: [f32; 3], v: &[[f32; 3]; 3]) -> Option<f32> {
-    use armor::{cross, dot, sub};
-    let (a, b) = (sub(v[1], v[0]), sub(v[2], v[0]));
-    let n = cross(dir, b);
-    let det = dot(a, n);
-    if det.abs() < 1e-9 {
-        return None;
-    }
-    let s = sub(from, v[0]);
-    let u = dot(s, n) / det;
-    let q = cross(s, a);
-    let w = dot(dir, q) / det;
-    let k = dot(b, q) / det;
-    (u >= 0.0 && w >= 0.0 && u + w <= 1.0 && k > 0.0).then_some(k)
-}
-
-/// Fire and exhaust points, hollow when the tank is in front of them. True when the mouse is on one.
-fn show_marks(p: &egui::Painter, rect: egui::Rect, cam: &raster::Camera, marks: &[skins::Mark], plates: &[armor::Plate], mouse: Option<egui::Pos2>) -> bool {
-    use armor::{cross, dot, normalize, sub};
-    let eye = cam.eye();
-    let fwd = normalize(sub(cam.target, eye));
-    let right = normalize(cross(fwd, [0.0, 1.0, 0.0]));
-    let up = cross(right, fwd);
-    let focal = rect.height() / 2.0 / (cam.fov / 2.0).tan();
-    let mut hit = None;
-    for m in marks {
-        let d = sub(m.at, eye);
-        let z = dot(d, fwd);
-        if z < 0.05 {
-            continue;
-        }
-        let at = rect.center() + egui::vec2(dot(d, right), -dot(d, up)) * (focal / z);
-        let c = if m.fire { Color32::from_rgb(255, 120, 40) } else { Color32::from_rgb(170, 185, 200) };
-        let far = dot(d, d).sqrt();
-        let behind = plates.iter().any(|p| ray_hits(eye, armor::scale(d, 1.0 / far), &p.v).is_some_and(|k| k < far - 0.4));
-        if behind {
-            p.circle_stroke(at, 7.0, egui::Stroke::new(3.5, Color32::from_black_alpha(160)));
-            p.circle_stroke(at, 7.0, egui::Stroke::new(1.5, c));
-        } else {
-            p.circle(at, 7.0, c, egui::Stroke::new(2.0, Color32::from_black_alpha(200)));
-            p.circle_stroke(at, 11.0, egui::Stroke::new(1.5, c));
-        }
-        if mouse.is_some_and(|q| q.distance(at) < 13.0) {
-            hit = Some((at, m, behind));
-        }
-    }
-    let Some((at, m, behind)) = hit else { return false };
-    let text = format!("{}{}\n{} in the model file. Not a module hitbox.", if m.fire { "Fire effect point" } else { "Exhaust effect point" }, if behind { ", behind what you see" } else { "" }, m.name);
-    let g = p.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
-    let size = g.size() + egui::vec2(20.0, 14.0);
-    let x = if at.x + 18.0 + size.x > rect.right() { at.x - size.x - 18.0 } else { at.x + 18.0 };
-    let r = egui::Rect::from_min_size(egui::pos2(x, at.y - size.y / 2.0), size);
-    p.rect_filled(r, 5.0, Color32::from_rgba_unmultiplied(14, 17, 21, 240));
-    p.galley(r.min + egui::vec2(10.0, 7.0), g, Color32::WHITE);
-    true
 }
 
 /// The round camo buttons: (where, which camo, hovered).

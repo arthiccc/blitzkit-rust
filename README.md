@@ -80,11 +80,6 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - round buttons on the right = its legendary camos, w/ their extra parts and the name it gets in battle
 - no moving parts or light effects, and number plates are left off
 
-**phone** (android, preview)
-- same app, one page at a time, pinch to zoom the armor
-- press **For phone** on the pc, copy `blitzkit-phone.zip` over usb into `Android/data/io.github.arthiccc.blitzkit/files`, open the app. again after each patch
-- no crew voices, no textured view, no barrel in the armor tab (would be hundreds of MB)
-
 ## how
 
 ```
@@ -126,7 +121,9 @@ the barrel shape comes from the tank's model, the one named piece w/o mantlet + 
 
 ## get it
 
-grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically. android: `blitzkit-rust.apk` from the `android` run.
+grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
+
+only tested w/ the **steam** version of the game. the microsoft store version isn't supported and won't be.
 
 build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, github actions builds the exe on every push.
 
@@ -136,14 +133,12 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 - numbers = base game values + whatever equipment/provisions/consumables u pick
 - numbers assume a 100% crew, food + vents count. crew skills not in yet, so garage numbers can be ~1% off
 - module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead, w/ a link to wotinspector
-- the fire + exhaust dots in the armor tab are effect points from the model file, not module hitboxes
 - autoreloader dpm = long fight, always firing the shell that comes back fastest
 - mechanics aren't listed per tank in the files, so each one is found by the data behind it. track regenerator + werewolf defense have no data, those 2 are set by name. low tier autocannons that fire 2 per press count as double shot
 - replays: format worked out from the game's own demo replays (11.22), 32/32 read. older versions may not play back
 - a replay only knows what ur team saw, so unspotted enemies sit still, faded. xp, credits, assist + blocked come from the result file inside the replay
 - result files are read after published notes, tested on a made-up one, not a real one yet
 - how much ground a minimap covers isn't in the files. measured on 2 maps by laying tank tracks over the roads, the rest use the average, so spots can be off by ~15 m near the edges
-- the android app builds but hasn't been tried on a real phone yet
 - game data belongs to wargaming. none of it is in this repo, the app only reads ur own install
 
 ## nerd stats

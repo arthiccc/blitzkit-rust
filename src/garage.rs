@@ -182,7 +182,7 @@ impl Page<'_> {
     }
 
     fn equipment(&mut self, ui: &mut Ui, setup: &mut Setup, focus: &mut Option<Focus>) {
-        // smaller tiles on a phone
+        // smaller tiles in a narrow window
         let s = (((ui.available_width() - 52.0) / 3.0 - 22.0) / 2.0).clamp(36.0, 60.0);
         let pair_w = s * 2.0 + 22.0;
         let Some(preset) = self.db.catalog.preset_for(self.t) else {

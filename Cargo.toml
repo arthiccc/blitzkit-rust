@@ -6,21 +6,15 @@ license = "AGPL-3.0-or-later"
 
 [dependencies]
 crc32fast = "1.5.6"
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "links", "persistence"] }
+eframe = "0.38.1"
 image-webp = "0.2.5"
 lewton = "0.10.2"
 lz4_flex = "0.14.2"
 miniz_oxide = "0.8.9"
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 roxmltree = "0.21.3"
 serde_json = "1.0.157"
 ww2ogg = "0.1.0"
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
-eframe = "0.38.1"
-rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
-
-[target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["android-native-activity", "glow"] }
 
 [profile.release]
 opt-level = 3

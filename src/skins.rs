@@ -184,51 +184,9 @@ fn with(path: &Path, ext: &str) -> PathBuf {
     s.into()
 }
 
-/// False on phones, whose pack leaves these files out.
+/// Whether the tank's drawn model is in this install.
 pub fn available(install: &Path, t: &Tank) -> bool {
     model_path(install, t).is_ok_and(|p| with(&p, ".sc2.dvpl").is_file())
-}
-
-/// A point the model marks for the game's fire or exhaust effect.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mark {
-    /// its name in the model file
-    pub name: String,
-    pub fire: bool,
-    pub at: [f32; 3],
-}
-
-/// The fire and exhaust points of a tank, exactly as its model lists them.
-pub fn marks(install: &Path, t: &Tank) -> Vec<Mark> {
-    fn walk(list: &[Value], at: &Chain, out: &mut Vec<Mark>) {
-        for e in list {
-            let comps = components(e);
-            let mut here = at.clone();
-            if let Some(t) = comps.iter().find(|c| kind(c) == "TransformComponent") {
-                let d = Place::default();
-                here = here.then(Place {
-                    at: floats(t, "tc.localTranslation").unwrap_or(d.at),
-                    turn: floats(t, "tc.localRotation").unwrap_or(d.turn),
-                    size: floats(t, "tc.localScale").unwrap_or(d.size),
-                });
-            }
-            let name = text(e, "name");
-            let (fire, exhaust) = (name.starts_with("HP_Fire"), name.starts_with("HP_Track_Exhaus"));
-            // the point is a tiny triangle; its box has the place
-            let spot = comps.iter().find(|c| kind(c) == "RenderComponent").and_then(|c| floats::<6>(c.get("rc.renderObj")?.get("ro.batches")?.get("0000")?, "rb.aabbox"));
-            if let (true, Some(b)) = (fire || exhaust, spot) {
-                let p = here.point([(b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, (b[2] + b[5]) / 2.0]);
-                out.push(Mark { name: name.to_string(), fire, at: [p[0], p[2], -p[1]] });
-            }
-            walk(e.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[]), &here, out);
-        }
-    }
-    let mut out = vec![];
-    let sc2 = model_path(install, t).and_then(|p| dvpl::read(&with(&p, ".sc2.dvpl"))).and_then(|b| dava::read_sc2(&b));
-    if let Ok(sc2) = sc2 {
-        walk(sc2.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[]), &Chain::default(), &mut out);
-    }
-    out
 }
 
 pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>) -> Result<Model, String> {
@@ -882,24 +840,6 @@ mod tests {
         let q = [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
         let v = turned(q, [1.0, 0.0, 0.0]);
         assert!((v[1] - 1.0).abs() < 1e-5 && v[0].abs() < 1e-5);
-    }
-
-    /// Every model that's there has a fire point, and all points are on the tank.
-    #[test]
-    fn real_marks() {
-        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
-        let install = Path::new(&p);
-        let db = crate::data::load(install).unwrap();
-        for t in db.tanks.iter().filter(|t| available(install, t)) {
-            let marks = marks(install, t);
-            assert!(marks.iter().any(|m| m.fire), "{}", t.key);
-            let m = load(install, t, t.top_loadout(), None).unwrap();
-            for mark in &marks {
-                let near = m.tris.iter().flat_map(|t| t.c).map(|c| crate::armor::sub(c.at, mark.at)).map(|d| crate::armor::dot(d, d).sqrt()).fold(f32::MAX, f32::min);
-                println!("{} {} {:?}, {near:.2} m from the model", t.key, mark.name, mark.at);
-                assert!(near < 1.0, "{} {}", t.key, mark.name);
-            }
-        }
     }
 
     /// Every camo of every tank whose model is there.

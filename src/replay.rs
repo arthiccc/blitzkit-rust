@@ -273,11 +273,6 @@ fn unzip(zip: &[u8], name: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Every uncompressed file in a zip archive.
-pub fn zip_files(zip: &[u8]) -> Option<Vec<(String, &[u8])>> {
-    directory(zip)?.into_iter().map(|e| (e.method == 0).then(|| (String::from_utf8_lossy(e.name).into_owned(), e.body))).collect()
-}
-
 struct Packed<'a> {
     name: &'a [u8],
     method: usize,
