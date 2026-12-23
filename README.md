@@ -86,6 +86,12 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - round buttons on the right = its legendary camos, w/ their extra parts and the name it gets in battle
 - no moving parts or light effects, and number plates are left off
 
+**ping**
+- the game's own server list (asia, eu, na, every cluster), next to ur router + the internet
+- tells u where lag comes from: ur wifi, ur internet line, one server or all of them
+- ping, loss, jitter + a graph, last minute or last 10. leave it on while u play, look after
+- the only part that uses the internet, and only after u press Start
+
 </details>
 
 ## how
@@ -134,12 +140,6 @@ grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). p
 only tested w/ the **steam** version of the game. the microsoft store version isn't supported and won't be.
 
 build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, github actions builds the exe on every push.
-
-**ping**
-- the game's own server list (asia, eu, na, every cluster), next to ur router + the internet
-- tells u where lag comes from: ur wifi, ur internet line, one server or all of them
-- ping, loss, jitter + a graph, last minute or last 10. leave it on while u play, look after
-- the only part that uses the internet, and only after u press Start
 
 ## notes
 
