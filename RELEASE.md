@@ -1,0 +1,34 @@
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.0/blitzkit-rust.exe)
+
+every wotb tank stat, offline. reads ur own game files. free, open source, no account, no internet.
+
+**1.** download the exe, put it anywhere
+**2.** open it. it finds ur steam blitz folder by itself
+**3.** pick a tank
+
+> **windows says "windows protected your pc"?** that's cuz the exe isn't signed (certificates cost money). click **more info**, then **run anyway**. rather not? the code is all here, build it urself w/ `cargo build --release`
+
+**needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
+
+![textured tank](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/textured.png)
+
+## new in 0.2.0
+
+- **textured tanks + legendary camos** in 3d, w/ their extra parts
+- **replays**: watch ur battles from above, w/ both teams' hp + damage
+- **map heatmaps** from ur own replays
+- **gun block**: what the barrel really stops, and the best position for every tank
+- **armor heatmap**, hull down + face hug views, best angle button
+- **best setup** for every tank, every pick says why
+- **sort by any stat**, find tanks by mechanic, search that forgives typos
+- **crew voices**: play every line in the game
+
+## good to know
+
+- no module or crew locations, the game files don't have them
+- map heatmaps can be ~15 m off near the edges
+- textured view has no moving parts or light effects
+
+**something broken?** [open an issue](https://github.com/arthiccc/blitzkit-rust/issues/new) w/ the tank name + a screenshot.
+
+built w/ Claude. inspired by [BlitzKit](https://github.com/blitzkit/blitzkit) and uses some of its code (AGPL-3.0). not made by or linked to wargaming.
