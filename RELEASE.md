@@ -1,4 +1,4 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.0/blitzkit-rust.exe)
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.1/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, no internet.
 
@@ -12,12 +12,16 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 ![textured tank](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/textured.png)
 
-## new in 0.2.0
+## new in 0.2.1
+
+- **drag the turret and gun** w/ ur mouse, armor updates as u aim. double-click = straight
+- guns stop at their real limits, also the tighter ones some have over the front (E 50: 5° down, not 8°)
+
+## from 0.2.0
 
 - **textured tanks + legendary camos** in 3d, w/ their extra parts
 - **replays**: watch ur battles from above, w/ both teams' hp + damage
 - **map heatmaps** from ur own replays
-- **drag the turret and gun** w/ ur mouse, armor updates as u aim
 - **gun block**: what the barrel really stops, and the best position for every tank
 - **armor heatmap**, hull down + face hug views, best angle button
 - **best setup** for every tank, every pick says why
