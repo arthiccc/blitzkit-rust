@@ -56,4 +56,6 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **something broken?** [open an issue](https://github.com/arthiccc/blitzkit-rust/issues/new) w/ the tank name + a screenshot.
 
+**like it?** i'm **rly** in game (asia server), **weeplmns** on discord. just a ty is fine, makes my day.
+
 built w/ Claude. inspired by [BlitzKit](https://github.com/blitzkit/blitzkit) and uses some of its code (AGPL-3.0). not made by or linked to wargaming.
