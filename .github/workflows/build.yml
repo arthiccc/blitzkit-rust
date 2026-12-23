@@ -11,6 +11,10 @@ on:
         description: "Attach the exe to this existing release tag (e.g. 0.1.0). Leave empty to just build."
         required: false
         default: ""
+      draft:
+        description: "Make a draft release for that tag with RELEASE.md as its text. Only you see it until you publish."
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -34,5 +38,7 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: target/release/blitzkit-rust.exe
-          # a new tag gets RELEASE.md as its page, attaching to an old release leaves its text alone
-          body_path: ${{ startsWith(github.ref, 'refs/tags/') && 'RELEASE.md' || '' }}
+          draft: ${{ inputs.draft || false }}
+          target_commitish: ${{ inputs.draft && github.sha || '' }}
+          # a new tag or draft gets RELEASE.md as its page, attaching to an old release leaves its text alone
+          body_path: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.draft) && 'RELEASE.md' || '' }}
