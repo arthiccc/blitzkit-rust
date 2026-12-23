@@ -7,7 +7,6 @@
 ![top language](https://img.shields.io/github/languages/top/arthiccc/blitzkit-rust)
 ![license](https://img.shields.io/github/license/arthiccc/blitzkit-rust)
 ![last commit](https://img.shields.io/github/last-commit/arthiccc/blitzkit-rust)
-![unsafe](https://img.shields.io/badge/unsafe-2%20blocks-green)
 
 **every wotb tank stat. offline. one exe.**
 
