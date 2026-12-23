@@ -102,7 +102,8 @@ fn ping(to: Ipv4Addr, ttl: u8) -> Option<(Ipv4Addr, f32)> {
         fn IcmpSendEcho(handle: *mut c_void, to: u32, data: *const c_void, size: u16, options: *const Options, reply: *mut c_void, reply_size: u32, timeout: u32) -> u32;
     }
     const TTL_EXPIRED: u32 = 11013;
-    let data = [0u8; 32];
+    // as small as it gets, for people on a bad line
+    let data = [0u8; 1];
     // u64 so it's aligned for Reply, with room for the data and an error
     let mut buffer = [0u64; 32];
     let options = Options { ttl, tos: 0, flags: 0, size: 0, data: std::ptr::null_mut() };
@@ -582,7 +583,7 @@ impl Ping {
         ui.add_space(10.0);
         let Some(run) = &mut self.run else {
             ui.label("Finds out if lag comes from your home, your internet or the game's servers.");
-            ui.weak("Press Start, play a battle, then look here. This is the only part of the app that uses the internet: it sends 2 empty pings a second to your router, your VPN if one is on, 1.1.1.1 and each server of that region.");
+            ui.weak("Press Start, play a battle, then look here. This is the only part of the app that uses the internet: it sends 2 pings of 1 byte a second to your router, your VPN if one is on, 1.1.1.1 and each server of that region. That's about 20 KB a minute, far less than the game uses.");
             return;
         };
         ui.ctx().request_repaint_after(EVERY);
