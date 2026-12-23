@@ -1,6 +1,7 @@
 # blitzkit-rust
 
 [![build](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml/badge.svg)](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml)
+![windows only](https://img.shields.io/badge/windows-only-0078D4)
 ![repo size](https://img.shields.io/github/repo-size/arthiccc/blitzkit-rust)
 ![code size](https://img.shields.io/github/languages/code-size/arthiccc/blitzkit-rust)
 ![top language](https://img.shields.io/github/languages/top/arthiccc/blitzkit-rust)
