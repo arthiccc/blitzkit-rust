@@ -10,7 +10,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
 
-![textured tank](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/drag.gif)
+![armor view with tracks](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/tracks.gif)
 
 ## new in 0.2.2
 
