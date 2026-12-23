@@ -361,8 +361,15 @@ impl Ctx<'_> {
                     None => "5% more HP always helps.".into(),
                 },
             ),
-            "reinforcedCaterpillars" => (hit(self.no_turret()), "The gun can't turn all the way round, so a lost track means you can't aim. This fixes tracks on its own.".into()),
-            "toolbox" => (1.0, "Repairs everything 20% faster, tracks included.".into()),
+            "reinforcedCaterpillars" => (0.9, match self.t.chassis.last().filter(|c| c.hp_repaired > 0.0) {
+                Some(c) => format!("A fixed track comes back with all {:.0} HP, not {:.0}, so it can take another hit. You don't drive again any sooner.", c.hp, c.hp_repaired),
+                None => "A fixed track comes back with full HP. You don't drive again any sooner.".into(),
+            }),
+            "toolbox" => (1.0, if self.no_turret() {
+                "The gun can't turn all the way round, so a lost track means you can't aim. This gets you moving 20% faster.".into()
+            } else {
+                "Repairs everything 20% faster, so you drive again sooner after losing a track.".into()
+            }),
             "coatedOptics" => (1.0, format!("See enemies sooner than {:.0} m.", s.view_range)),
             "camouflageNet" => (
                 hit(self.exposed() && s.camo_still > self.camo && (td || self.goal == Goal::Survival)),

@@ -22,6 +22,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 **[ tankopedia ]**
 - added track repair time, w/ and w/o the maxed Repairs skill
 - Toolbox and Protective Kit now show the seconds they save
+- fixed the guide picking Enhanced Tracks to get moving sooner. that's Toolbox, Enhanced Tracks only repair to full HP
 
 **[ tank list ]**
 - added sort by track repair

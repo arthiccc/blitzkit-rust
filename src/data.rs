@@ -331,6 +331,8 @@ pub struct Chassis {
     pub hull_position: [f32; 3],
     pub track_armor: f64,
     pub hp: f64,
+    /// how far a track repairs itself, Enhanced Tracks bring it back to `hp`
+    pub hp_repaired: f64,
     /// seconds until a broken track drives again, with nothing speeding it up
     pub repair: f64,
 }
@@ -1182,6 +1184,7 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
                 hull_position: vec3(mtext(c, s, "hullPosition")),
                 track_armor: mpath(c, s, "armor", "leftTrack").unwrap_or(0.0),
                 hp: mnum(c, s, "maxHealth").unwrap_or(0.0),
+                hp_repaired: mnum(c, s, "maxRegenHealth").unwrap_or(0.0),
                 // it works again at this much health
                 repair: match (mnum(c, s, "hysteresisHealth"), mnum(c, s, "healthRegenPerSec")) {
                     (Some(hp), Some(speed)) if speed > 0.0 => hp / speed,
