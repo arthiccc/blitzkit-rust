@@ -1,5 +1,9 @@
 # blitzkit-rust
 
+[![download for windows](https://img.shields.io/badge/%E2%AC%87%20download%20for%20windows-ff9f2e?style=for-the-badge)](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe)
+
+one exe, no install. needs the **steam** version of wotb. [what's new](https://github.com/arthiccc/blitzkit-rust/releases/latest)
+
 [![build](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml/badge.svg)](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml)
 ![windows only](https://img.shields.io/badge/windows-only-0078D4)
 ![repo size](https://img.shields.io/github/repo-size/arthiccc/blitzkit-rust)
