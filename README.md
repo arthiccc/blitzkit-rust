@@ -7,7 +7,7 @@
 ![top language](https://img.shields.io/github/languages/top/arthiccc/blitzkit-rust)
 ![license](https://img.shields.io/github/license/arthiccc/blitzkit-rust)
 ![last commit](https://img.shields.io/github/last-commit/arthiccc/blitzkit-rust)
-![unsafe](https://img.shields.io/badge/unsafe-1%20block-green)
+![unsafe](https://img.shields.io/badge/unsafe-2%20blocks-green)
 
 **every wotb tank stat. offline. one exe.**
 
@@ -162,7 +162,7 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 | | |
 |---|---|
 | rust | ~9,400 lines (no blanks/comments), 25 files |
-| `unsafe` | 1 block, the windows ping call |
+| `unsafe` | 2 blocks, windows calls for the ping tab |
 | direct deps | 10: eframe, lz4_flex, miniz_oxide, roxmltree, serde_json, crc32fast, image-webp, ww2ogg, lewton, rodio |
 | crates in Cargo.lock | 451 (mostly egui + wgpu) |
 | windows build | ~6.3 MB zipped, CI builds it every push |
@@ -170,7 +170,7 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 | 3d renderer | cpu rasterizer, z-buffer + per-pixel plate id for hover. no shaders, no gpu needed |
 | loading | one thread per nation |
 | collision models tested | 18/18 tanks, all 9 nations, 0 parse errors |
-| tests | 47 (most run against a real game install) |
+| tests | 48 (most run against a real game install) |
 | game data in repo | 0 bytes |
 
 ## say hi
