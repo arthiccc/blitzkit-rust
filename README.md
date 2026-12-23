@@ -14,7 +14,7 @@ ur pc already has all the data. it's sitting in ur blitz folder, so this just re
 
 think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app that lives on ur pc. built w/ Claude.
 
-![legendary camos in 3d, armor heatmap for any shell and angle, one exe with no account or internet, best setup for every tank, replays from above, map heatmaps, compare 6 tanks, 36 crew voice situations, search that forgives typos, gun block](docs/features.webp)
+![legendary camos in 3d, armor heatmap for any shell and angle, drag the turret and gun, hull down and face hug views, pen or bounce, best angle button, gun block, best setup, one exe with no account or internet, short guide for every tank, sort by any stat, every stat ranked, search that forgives typos, 14 mechanics to find, full tech tree xp, credit coefficient, replays from above, both teams hp and damage, map heatmaps, compare 6 tanks, 36 crew voice situations](docs/features.webp)
 
 ![armor inspector](docs/armor.gif)
 
