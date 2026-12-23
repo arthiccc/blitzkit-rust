@@ -155,7 +155,7 @@ fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> (f64,
 /// The tank as a level enemy 60 m away sees it, `angle` degrees off straight-on.
 fn front_frame(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> raster::Frame {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for v in plates.iter().filter(|p| !matches!(p.part, Part::Gun | Part::Barrel)).flat_map(|p| p.v) {
+    for v in plates.iter().filter(|p| !matches!(p.part, Part::Gun | Part::Barrel | Part::Track)).flat_map(|p| p.v) {
         for k in 0..3 {
             lo[k] = lo[k].min(v[k]);
             hi[k] = hi[k].max(v[k]);

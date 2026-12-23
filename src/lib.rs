@@ -169,6 +169,7 @@ struct ArmorView {
     layers: raster::Layers,
     show_gun: bool,
     show_barrel: bool,
+    show_tracks: bool,
     /// gun up and turret left in degrees, for `Pose::GunBlock` and `by_hand`
     aim: (f32, f32),
     /// the turret or gun was dragged, so `aim` wins over the pose
@@ -259,6 +260,7 @@ impl App {
                 layers: raster::Layers { primary: true, spaced: true },
                 show_gun: true,
                 show_barrel: true,
+                show_tracks: true,
                 aim: (0.0, 0.0),
                 block: None,
                 took: 0.0,
@@ -1199,6 +1201,7 @@ impl App {
                 ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
                 ui.toggle_value(&mut av.show_gun, "Mantlet");
                 ui.toggle_value(&mut av.show_barrel, "Barrel").on_hover_text("The barrel's real hitbox. Off = as if shells passed right through it.");
+                ui.toggle_value(&mut av.show_tracks, "Tracks").on_hover_text("Tracks and wheels. A shell loses their armor once and flies on. Off = see the hull behind them.");
             }
             ui.separator();
             // the tank faces -Z, so "front" puts the camera at yaw 180
@@ -1287,7 +1290,7 @@ impl App {
         };
         let (up, turn) = gun.limit(up, turn, more);
         let gun_up = up.to_radians();
-        let geo_key = format!("{i}:{}:{}:{}:{}:{}:{}:{gun_up}:{turn}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun, av.show_barrel);
+        let geo_key = format!("{i}:{}:{}:{}:{}:{}:{}:{}:{gun_up}:{turn}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun, av.show_barrel, av.show_tracks);
         if !av.drawn.starts_with(&format!("{geo_key}|")) {
             av.plates = armor::assemble(raw, t, self.loadout, m.armor_f as f32);
             guide::aim(&mut av.plates, t, self.loadout, gun_up.to_degrees(), turn);
@@ -1296,6 +1299,9 @@ impl App {
             }
             if !av.show_barrel {
                 av.plates.retain(|p| p.part != armor::Part::Barrel);
+            }
+            if !av.show_tracks {
+                av.plates.retain(|p| p.part != armor::Part::Track);
             }
         }
         if av.plates.is_empty() {
@@ -1550,10 +1556,10 @@ impl App {
         if x >= frame.w || y >= frame.h {
             return;
         }
-        let barrel = frame.barrel_at(x, y);
+        let (barrel, track) = (frame.barrel_at(x, y), frame.track_at(x, y));
         let (hit_p, hit_s, gap) = match frame.pick(x, y) {
             Some(hit) => hit,
-            None if barrel.is_some() => (None, None, 0.0),
+            None if barrel.is_some() || track.is_some() => (None, None, 0.0),
             None => return,
         };
         let mut lines: Vec<(String, Color32)> = vec![];
@@ -1565,6 +1571,14 @@ impl App {
                 lines.push(("Nothing behind it here, no damage".into(), Color32::from_gray(170)));
             }
         }
+        if let Some((mm, _)) = track {
+            let what = if ss.he && hit_s.is_none() && barrel.is_none() { "HE goes off here".to_string() } else { format!("-{mm:.0} mm pen, flies on") };
+            lines.push((format!("Track: {what}"), Color32::from_gray(200)));
+            if hit_p.is_none() && barrel.is_none() {
+                lines.insert(0, ("Only the track".into(), garage::ORANGE));
+                lines.push(("Nothing behind it here, just track damage".into(), Color32::from_gray(170)));
+            }
+        }
         let spaced = hit_s.map(|j| (&av.plates[j], &frame.hits[j]));
         if let Some((pl, h)) = spaced {
             let what = if h.ricochet { "bounces".to_string() } else { format!("{:.0} mm effective", h.effective) };
@@ -1572,8 +1586,8 @@ impl App {
         }
         if let Some(j) = hit_p {
             let (pl, h) = (&av.plates[j], &frame.hits[j]);
-            let (chance, splash) = armor::shot_past_barrel(h, pl.thickness, spaced.map(|(_, h)| (h, gap)), barrel, &ss);
-            let bounce = h.ricochet && spaced.is_none() && barrel.is_none();
+            let (chance, splash) = armor::shot_past_barrel(h, pl.thickness, spaced.map(|(_, h)| (h, gap)), frame.past(x, y), &ss);
+            let bounce = h.ricochet && spaced.is_none() && barrel.is_none() && track.is_none();
             let head = if bounce { "Bounces".to_string() } else { format!("{:.0}% to pen", chance * 100.0) };
             let col = if chance > 0.66 { garage::GREEN } else if chance > 0.33 { garage::ORANGE } else { garage::RED };
             lines.insert(0, (head, col));

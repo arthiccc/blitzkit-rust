@@ -30,7 +30,8 @@ pub struct Filters {
     skills: Vec<String>,
     /// tank mechanics, a tank needs all of them
     mechanics: Vec<&'static str>,
-    show_hidden: bool,
+    /// only test and removed tanks, which are left out otherwise
+    only_hidden: bool,
 }
 
 /// What happened in the filters this frame.
@@ -67,7 +68,7 @@ impl Filters {
     pub fn matches(&self, t: &Tank, cat: &Catalog) -> bool {
         // nothing picked in a row means that row doesn't filter
         let any = |v: &[bool]| v.iter().any(|b| *b);
-        if t.hidden && !self.show_hidden {
+        if t.hidden != self.only_hidden {
             return false;
         }
         if any(&self.tiers) && !self.tiers.get(t.tier as usize).copied().unwrap_or(false) {
@@ -126,7 +127,7 @@ impl Filters {
             + self.skills.len()
             + self.mechanics.len()
             + !self.search.trim().is_empty() as usize
-            + self.show_hidden as usize
+            + self.only_hidden as usize
     }
 
     /// Draws the filters.
@@ -219,7 +220,7 @@ impl Filters {
         });
 
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_hidden, RichText::new("Test / removed tanks").size(12.5));
+            ui.checkbox(&mut self.only_hidden, RichText::new("Test / removed only").size(12.5)).on_hover_text("Shows just the tanks that never came out or can't be played anymore.");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = self.count();
                 let text = if n == 0 { "Clear filters".to_string() } else { format!("Clear filters ({n})") };

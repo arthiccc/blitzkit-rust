@@ -1,4 +1,4 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.1/blitzkit-rust.exe)
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.2/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, no internet.
 
@@ -12,7 +12,17 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 ![textured tank](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/drag.gif)
 
-## new in 0.2.1
+## new in 0.2.2
+
+**[ armor ]**
+- added tracks and wheels. a shell loses their armor once (20 mm on the IS-7) and flies on
+- added a Tracks toggle, off = see the hull behind them
+- "x% of hits go in", best angle and the tank guides now count tracks
+
+**[ tank list ]**
+- fixed "test / removed" only adding tanks to the list. it now shows just those
+
+## from 0.2.1
 
 - **drag the turret and gun** w/ ur mouse, armor updates as u aim. double-click = straight
 - guns stop at their real limits, also the tighter ones some have over the front (E 50: 5° down, not 8°)

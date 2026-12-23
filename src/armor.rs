@@ -14,6 +14,8 @@ pub enum Part {
     /// the mantlet
     Gun,
     Barrel,
+    /// tracks and wheels
+    Track,
 }
 
 impl Part {
@@ -23,6 +25,7 @@ impl Part {
             Part::Turret => "Turret",
             Part::Gun => "Gun",
             Part::Barrel => "Barrel",
+            Part::Track => "Track",
         }
     }
 }
@@ -35,11 +38,17 @@ pub struct RawModel {
     /// (gun_01, its triangles), already in place. The collision file stops at the
     /// mantlet, so barrels come from the drawn model. The game's own box around
     /// each gun ends at the tip of this same piece.
-    pub barrels: Vec<(String, Vec<[[f32; 3]; 3]>)>,
+    pub barrels: Vec<Piece>,
+    /// Tracks and wheels, also from the drawn model. The game's own box around the
+    /// chassis is exactly the size of these, without the suspension.
+    pub tracks: Vec<Piece>,
 }
 
-/// The barrels of the drawn model, without mantlets and decorations.
-fn load_barrels(install: &Path, t: &Tank) -> Result<Vec<(String, Vec<[[f32; 3]; 3]>)>, String> {
+/// A piece of the drawn model: its name and triangles.
+type Piece = (String, Vec<[[f32; 3]; 3]>);
+
+/// (barrels, tracks and wheels) of the drawn model, without mantlets and decorations.
+fn load_drawn(install: &Path, t: &Tank) -> Result<(Vec<Piece>, Vec<Piece>), String> {
     let tanks = install.join("Data").join("3d");
     let info = tanks.join("Tanks").join("Parameters").join(&t.nation).join(format!("{}.yaml.dvpl", t.key));
     let info = dvpl::read_string(&info)?;
@@ -51,16 +60,18 @@ fn load_barrels(install: &Path, t: &Tank) -> Result<Vec<(String, Vec<[[f32; 3]; 
     };
     let sc2 = dava::read_sc2(&file(".sc2.dvpl")?)?;
     let scg = dava::read_scg(&file(".scg.dvpl")?)?;
-    let mut out = vec![];
+    let (mut barrels, mut tracks) = (vec![], vec![]);
     for node in dava::mesh_nodes(&sc2) {
         let name = node.name.to_lowercase();
+        // "crash" is what a broken track looks like
+        let track = name.starts_with("chassis_wheel_") || (name.starts_with("chassis_track_") && !name.starts_with("chassis_track_crash"));
         let number = name.strip_prefix("gun_").is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()));
-        let Some(pg) = scg.get(&node.datasource).filter(|_| number) else { continue };
+        let Some(pg) = scg.get(&node.datasource).filter(|_| number || track) else { continue };
         let at = |i: u32| pg.positions.get(i as usize).map(|p| [p[0], p[2], -p[1]]);
         let tris = pg.indices.chunks_exact(3).filter_map(|c| Some([at(c[0])?, at(c[1])?, at(c[2])?])).collect();
-        out.push((name, tris));
+        if track { &mut tracks } else { &mut barrels }.push((name, tris));
     }
-    Ok(out)
+    Ok((barrels, tracks))
 }
 
 pub fn collision_paths(install: &Path, t: &Tank) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -92,7 +103,8 @@ pub fn load_raw(install: &Path, t: &Tank) -> Result<RawModel, String> {
     if nodes.is_empty() {
         return Err("the collision file has no meshes".into());
     }
-    Ok(RawModel { nodes, barrels: load_barrels(install, t).unwrap_or_default() })
+    let (barrels, tracks) = load_drawn(install, t).unwrap_or_default();
+    Ok(RawModel { nodes, barrels, tracks })
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +217,18 @@ pub fn assemble(raw: &RawModel, t: &Tank, l: Loadout, thickness_f: f32) -> Vec<P
             spaced: false,
         });
     }
+    if chassis.track_armor > 0.0 {
+        for (k, (_, tris)) in raw.tracks.iter().enumerate() {
+            out.extend(tris.iter().map(|v| Plate {
+                normal: normalize(cross(sub(v[1], v[0]), sub(v[2], v[0]))),
+                v: *v,
+                part: Part::Track,
+                armor_id: k as i32,
+                thickness: chassis.track_armor as f32,
+                spaced: false,
+            }));
+        }
+    }
     out
 }
 
@@ -296,8 +320,9 @@ pub fn shot(primary: &PlateHit, primary_thickness: f32, spaced: Option<(&PlateHi
     (chance, splash)
 }
 
-/// `shot`, but through the gun barrel first: (its armor, meters to what's behind).
-/// The barrel takes its armor off the shell once and the shell flies on.
+/// `shot`, but also through the gun barrel or a track: (their armor, meters from there to
+/// the next plate, 0 when they're behind a spaced one).
+/// They take their armor off the shell once and the shell flies on.
 pub fn shot_past_barrel(
     primary: &PlateHit,
     primary_thickness: f32,
@@ -307,7 +332,8 @@ pub fn shot_past_barrel(
 ) -> (f32, f32) {
     let Some((mm, gap)) = barrel else { return shot(primary, primary_thickness, spaced, s) };
     if s.he {
-        // it goes off on the barrel
+        // it goes off on the first thing it touches
+        let gap = gap + spaced.map(|(_, g)| g).unwrap_or(0.0);
         let behind = primary.effective + spaced.map(|(h, _)| h.effective).unwrap_or(0.0);
         let dmg = 0.5 * s.damage * (1.0 - gap / s.explosion_radius.max(0.01)) - 1.1 * behind;
         return (0.0, if dmg >= 0.0 { 1.0 } else { 0.0 });
@@ -403,6 +429,29 @@ mod tests {
             let tip: f32 = max.split(',').nth(1).unwrap().trim().parse().unwrap();
             println!("{}: barrel {} mm, tip {:.2} m, game's box {tip:.2} m, mantlet ends {:.2} m", t.name, gun.barrel, pivot[2] - z(Part::Barrel), pivot[2] - z(Part::Gun));
             assert!((pivot[2] - z(Part::Barrel) - tip).abs() < 0.05, "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn tracks_fill_the_games_box() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let (db, p) = (crate::data::load(Path::new(&p)).unwrap(), std::path::PathBuf::from(&p));
+        for t in &db.tanks {
+            let Ok(raw) = load_raw(&p, t) else { continue };
+            if raw.tracks.is_empty() {
+                println!("{}: no tracks", t.name);
+                continue;
+            }
+            let v: Vec<_> = raw.tracks.iter().flat_map(|k| &k.1).flatten().collect();
+            let info = dvpl::read_string(&p.join(format!("Data/3d/Tanks/Parameters/{}/{}.yaml.dvpl", t.nation, t.key))).unwrap();
+            let part = info.split("\ncollision:").nth(1).unwrap().split("chassis:").nth(1).unwrap();
+            let edge = |name: &str| -> Vec<f32> { part.split(name).nth(1).unwrap().split(']').next().unwrap().split(',').map(|n| n.trim().parse().unwrap()).collect() };
+            let (min, max) = (edge("min: ["), edge("max: ["));
+            // the file is Z-up
+            let far = |k: usize, sign: f32| v.iter().map(|v| v[k] * sign).fold(f32::MIN, f32::max);
+            let off = [far(0, 1.0) - max[0], far(0, -1.0) + min[0], far(1, 1.0) - max[2], far(1, -1.0) + min[2], far(2, -1.0) - max[1], far(2, 1.0) + min[1]];
+            println!("{}: {} mm, off by {off:.2?} m, {} triangles", t.name, t.chassis[0].track_armor, v.len() / 3);
+            assert!(t.chassis[0].track_armor > 0.0 && off.iter().all(|o| o.abs() < 0.06), "{}", t.name);
         }
     }
 

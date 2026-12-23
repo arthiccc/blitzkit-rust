@@ -55,7 +55,8 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - hull down + face hug views: gun at its real max angle, camera where the enemy's gun is
 - **grab the turret or gun and drag it**, stops at the gun's real limits. double-click = straight
 - **gun block**: the barrel's real hitbox, sliders for gun + turret, and the best block position for every tank. shows what the barrel stops from the enemy's view
-- toggle primary armor, spaced armor, mantlet, barrel
+- **tracks + wheels** count too: the shell loses their armor once and flies on
+- toggle primary armor, spaced armor, mantlet, barrel, tracks
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom
 - pen or bounce view: green pens, red doesn't, magenta bounces, orange HE splash
 - hover any plate: thickness, angle, effective armor, 2/3 caliber rule, % to pen
