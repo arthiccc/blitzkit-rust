@@ -19,6 +19,7 @@ mod raster;
 mod replay;
 mod mods;
 mod paint;
+mod ping;
 mod rows;
 mod search;
 mod skins;
@@ -71,6 +72,7 @@ enum Tab {
     Voices,
     Replays,
     Maps,
+    Ping,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -115,6 +117,7 @@ struct App {
     focus: Option<garage::Focus>,
     guide: GuideState,
     battles: battles::Battles,
+    ping: ping::Ping,
     /// narrow window: one page at a time, and this one is the list
     list_open: bool,
 }
@@ -281,6 +284,7 @@ impl App {
             },
             voices: None,
             battles: battles::Battles::new(cc.storage.and_then(|s| s.get_string("replay_folder")).unwrap_or_default()),
+            ping: ping::Ping::new(cc.storage.and_then(|s| s.get_string("ping_region")).unwrap_or("Asia".into())),
             icons: Icons::new(&PathBuf::new()),
             focus: None,
             guide: GuideState {
@@ -362,6 +366,10 @@ impl App {
                                 let at = v.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                                 self.battles.demo(db, &PathBuf::from(self.path.trim()), &map, at);
                             }
+                        }
+                        if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("ping") {
+                            self.tab = Tab::Ping;
+                            self.ping.demo(self.path.trim());
                         }
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("voices") {
                             self.tab = Tab::Voices;
@@ -480,6 +488,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("install_path", self.path.clone());
         storage.set_string("replay_folder", self.battles.folder.clone());
+        storage.set_string("ping_region", self.ping.region().to_string());
         storage.set_string("auto_fit", self.guide.auto_fit.to_string());
     }
 
@@ -528,6 +537,9 @@ impl eframe::App for App {
                     } else {
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.battles.replay_view(ui, db, &mut self.icons));
                     }
+                }
+                Tab::Ping => {
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.ping.show(ui, self.path.trim()));
                 }
                 Tab::Voices => {
                     self.ensure_voices();
@@ -697,6 +709,7 @@ impl App {
         ui.selectable_value(&mut self.tab, Tab::Voices, "Crew voices");
         ui.selectable_value(&mut self.tab, Tab::Replays, "Replays");
         ui.selectable_value(&mut self.tab, Tab::Maps, "Maps");
+        ui.selectable_value(&mut self.tab, Tab::Ping, if self.ping.running() { "Ping ●" } else { "Ping" });
     }
 
     /// Tabs in one scrolling line, and the way back to the list.
@@ -708,7 +721,7 @@ impl App {
                     let name = match self.tab {
                         Tab::Replays => "Replays",
                         Tab::Maps => "Maps",
-                        Tab::Compare | Tab::Voices => "",
+                        Tab::Compare | Tab::Voices | Tab::Ping => "",
                         _ => "Tanks",
                     };
                     if !name.is_empty() && !self.list_open && ui.button(format!("⏴ {name}")).clicked() {

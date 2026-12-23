@@ -10,11 +10,11 @@
 
 **every wotb tank stat. offline. one exe.**
 
-ur pc already has all the data. it's sitting in ur blitz folder, so this just reads it. no server, no internet, no account. new patch drops? reopen the app, done.
+ur pc already has all the data. it's sitting in ur blitz folder, so this just reads it. no server, no account, works w/o internet. new patch drops? reopen the app, done.
 
 think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app that lives on ur pc. built w/ Claude.
 
-![Legendary camos in full 3D. Armor heatmap for any shell and angle. Grab the turret and gun. Hull down and face hug views. Pen or bounce. The best angle. Gun block. Best setup. One file, no account, no internet. A guide for every tank. Sort by anything. Every stat ranked. Search that gets you, typos and all. 14 tank mechanics to filter by. Any module, any shell. 0 bytes uploaded. Relive every battle from above. HP and damage of both teams. Map heatmaps from your own replays. 6 tanks side by side. 36 crew voice moments.](docs/features.webp)
+![Legendary camos in full 3D. Armor heatmap for any shell and angle. Grab the turret and gun. Hull down and face hug views. Pen or bounce. The best angle. Gun block. Best setup. One file, no account, works offline. A guide for every tank. Sort by anything. Every stat ranked. Search that gets you, typos and all. 14 tank mechanics to filter by. Any module, any shell. 0 bytes uploaded. Relive every battle from above. HP and damage of both teams. Map heatmaps from your own replays. 6 tanks side by side. 36 crew voice moments.](docs/features.webp)
 
 ![armor inspector](docs/armor.gif)
 
@@ -134,6 +134,12 @@ grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). p
 only tested w/ the **steam** version of the game. the microsoft store version isn't supported and won't be.
 
 build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, github actions builds the exe on every push.
+
+**ping**
+- the game's own server list (asia, eu, na, every cluster), next to ur router + the internet
+- tells u where lag comes from: ur wifi, ur internet line, one server or all of them
+- ping, loss, jitter + a graph, last minute or last 10. leave it on while u play, look after
+- the only part that uses the internet, and only after u press Start
 
 ## notes
 

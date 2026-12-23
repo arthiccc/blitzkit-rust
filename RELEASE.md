@@ -1,6 +1,6 @@
 ## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.2/blitzkit-rust.exe)
 
-every wotb tank stat, offline. reads ur own game files. free, open source, no account, no internet.
+every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
 
 **1.** download the exe, put it anywhere
 **2.** open it. it finds ur steam blitz folder by itself
@@ -18,6 +18,10 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 - added tracks and wheels. a shell loses their armor once (20 mm on the IS-7) and flies on
 - added a Tracks toggle, off = see the hull behind them
 - "x% of hits go in", best angle and the tank guides now count tracks
+
+**[ ping ]**
+- added a Ping tab: the game's servers next to ur router and the internet, and where the lag comes from
+- it only uses the internet after u press Start. everything else still works offline
 
 **[ tankopedia ]**
 - added track repair time, w/ and w/o the maxed Repairs skill
