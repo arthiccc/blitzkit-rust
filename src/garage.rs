@@ -674,6 +674,8 @@ pub fn internals(ui: &mut Ui, db: &Db, t: &Tank, l: Loadout) {
     });
     ui.add_space(6.0);
     ui.add(egui::Label::new(RichText::new("Chance = damage chance for a shell that passes through it. Where each one sits isn't in the game's files, so they can't be drawn on the model.").size(12.0).weak()).wrap());
+    ui.add_space(6.0);
+    ui.hyperlink_to("Module locations on WoTInspector", "https://armor.wotinspector.com/").on_hover_text("Opens in your browser. Their own data, not from the game's files. Search for the tank there.");
 }
 
 /// Dark garage colours for the whole app.

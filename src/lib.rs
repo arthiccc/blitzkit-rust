@@ -197,6 +197,7 @@ struct ArmorView {
     textured: bool,
     /// its camo, as a place in `Db::camos`
     camo: Option<usize>,
+    show_marks: bool,
     look: Look,
 }
 
@@ -205,6 +206,8 @@ struct ArmorView {
 struct Look {
     /// (tank, whether its model is in this install)
     there: Option<(usize, bool)>,
+    /// that tank's fire and exhaust points
+    marks: Vec<skins::Mark>,
     /// tank, turret, gun and camo the model is for
     key: String,
     loading: Option<Receiver<Result<skins::Model, String>>>,
@@ -279,6 +282,7 @@ impl App {
                 plates: vec![],
                 textured: false,
                 camo: None,
+                show_marks: true,
                 look: Look::default(),
             },
             voices: None,
@@ -1209,6 +1213,7 @@ impl App {
             _ => {
                 let yes = skins::available(&install, t);
                 av.look.there = Some((i, yes));
+                av.look.marks = if yes { skins::marks(&install, t) } else { vec![] };
                 yes
             }
         };
@@ -1301,6 +1306,9 @@ impl App {
                 ui.toggle_value(&mut av.layers.spaced, "Spaced armor");
                 ui.toggle_value(&mut av.show_gun, "Mantlet");
                 ui.toggle_value(&mut av.show_barrel, "Barrel").on_hover_text("The barrel's real hitbox. Off = as if shells passed right through it.");
+            }
+            if !av.look.marks.is_empty() {
+                ui.toggle_value(&mut av.show_marks, "Fire + exhaust").on_hover_text("Where the model puts the game's fire and exhaust effects. These are effect points, not module hitboxes. Hollow = the tank is in front of it.");
             }
             ui.separator();
             // the tank faces -Z, so "front" puts the camera at yaw 180
@@ -1502,6 +1510,9 @@ impl App {
             p.text(rect.min + egui::vec2(12.0, 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(26.0), Color32::WHITE);
             p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", egui::FontId::proportional(12.0), Color32::from_gray(130));
             camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, true);
+            if av.show_marks {
+                show_marks(&p, rect, av.cam.as_ref().unwrap(), &av.look.marks, &av.plates, resp.hover_pos());
+            }
             return;
         }
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
@@ -1560,6 +1571,9 @@ impl App {
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
 
         camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, false);
+        if av.show_marks && show_marks(&p, rect, av.cam.as_ref().unwrap(), &av.look.marks, &av.plates, resp.hover_pos()) {
+            return;
+        }
 
         // ---- readout next to the mouse
         let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) else { return };
@@ -1710,6 +1724,64 @@ impl Look {
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
     }
+}
+
+/// How far along a ray a triangle is.
+fn ray_hits(from: [f32; 3], dir: [f32; 3], v: &[[f32; 3]; 3]) -> Option<f32> {
+    use armor::{cross, dot, sub};
+    let (a, b) = (sub(v[1], v[0]), sub(v[2], v[0]));
+    let n = cross(dir, b);
+    let det = dot(a, n);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = sub(from, v[0]);
+    let u = dot(s, n) / det;
+    let q = cross(s, a);
+    let w = dot(dir, q) / det;
+    let k = dot(b, q) / det;
+    (u >= 0.0 && w >= 0.0 && u + w <= 1.0 && k > 0.0).then_some(k)
+}
+
+/// Fire and exhaust points, hollow when the tank is in front of them. True when the mouse is on one.
+fn show_marks(p: &egui::Painter, rect: egui::Rect, cam: &raster::Camera, marks: &[skins::Mark], plates: &[armor::Plate], mouse: Option<egui::Pos2>) -> bool {
+    use armor::{cross, dot, normalize, sub};
+    let eye = cam.eye();
+    let fwd = normalize(sub(cam.target, eye));
+    let right = normalize(cross(fwd, [0.0, 1.0, 0.0]));
+    let up = cross(right, fwd);
+    let focal = rect.height() / 2.0 / (cam.fov / 2.0).tan();
+    let mut hit = None;
+    for m in marks {
+        let d = sub(m.at, eye);
+        let z = dot(d, fwd);
+        if z < 0.05 {
+            continue;
+        }
+        let at = rect.center() + egui::vec2(dot(d, right), -dot(d, up)) * (focal / z);
+        let c = if m.fire { Color32::from_rgb(255, 120, 40) } else { Color32::from_rgb(170, 185, 200) };
+        let far = dot(d, d).sqrt();
+        let behind = plates.iter().any(|p| ray_hits(eye, armor::scale(d, 1.0 / far), &p.v).is_some_and(|k| k < far - 0.4));
+        if behind {
+            p.circle_stroke(at, 7.0, egui::Stroke::new(3.5, Color32::from_black_alpha(160)));
+            p.circle_stroke(at, 7.0, egui::Stroke::new(1.5, c));
+        } else {
+            p.circle(at, 7.0, c, egui::Stroke::new(2.0, Color32::from_black_alpha(200)));
+            p.circle_stroke(at, 11.0, egui::Stroke::new(1.5, c));
+        }
+        if mouse.is_some_and(|q| q.distance(at) < 13.0) {
+            hit = Some((at, m, behind));
+        }
+    }
+    let Some((at, m, behind)) = hit else { return false };
+    let text = format!("{}{}\n{} in the model file. Not a module hitbox.", if m.fire { "Fire effect point" } else { "Exhaust effect point" }, if behind { ", behind what you see" } else { "" }, m.name);
+    let g = p.layout_no_wrap(text, egui::FontId::proportional(13.0), Color32::WHITE);
+    let size = g.size() + egui::vec2(20.0, 14.0);
+    let x = if at.x + 18.0 + size.x > rect.right() { at.x - size.x - 18.0 } else { at.x + 18.0 };
+    let r = egui::Rect::from_min_size(egui::pos2(x, at.y - size.y / 2.0), size);
+    p.rect_filled(r, 5.0, Color32::from_rgba_unmultiplied(14, 17, 21, 240));
+    p.galley(r.min + egui::vec2(10.0, 7.0), g, Color32::WHITE);
+    true
 }
 
 /// The round camo buttons: (where, which camo, hovered).
