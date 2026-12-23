@@ -14,15 +14,18 @@ ur pc already has all the data. it's sitting in ur blitz folder, so this just re
 
 think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app that lives on ur pc. built w/ Claude.
 
+![legendary camos in 3d, armor heatmap for any shell and angle, one exe with no account or internet, best setup for every tank, replays from above, map heatmaps, compare 6 tanks, 36 crew voice situations, search that forgives typos, gun block](docs/features.webp)
+
 ![armor inspector](docs/armor.gif)
+
+full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us tanks, ur install shows all of them, older ui)
+
+<details>
+<summary><b>the full list</b> (click)</summary>
 
 ![armor heatmap](docs/heatmap.png)
 
 ![tankopedia](docs/tankopedia.png)
-
-full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us tanks, ur install shows all of them, older ui)
-
-## what u get
 
 **filters**
 - icon tiles like the game's own tank filter: tier, class, tech tree/premium/collector, nation, single shot/autoloader/autoreloader
@@ -79,6 +82,8 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - the tank w/ its real paint, turn it, zoom it, hull down etc
 - round buttons on the right = its legendary camos, w/ their extra parts and the name it gets in battle
 - no moving parts or light effects, and number plates are left off
+
+</details>
 
 ## how
 
