@@ -213,6 +213,10 @@ pub struct Gun {
     pub depression: f64,
     pub elevation: f64,
     pub rear: Option<RearPitch>,
+    /// other limits over the front of the hull
+    pub front: Option<RearPitch>,
+    /// degrees over which the gun goes from one set of limits to another
+    pub ease: f64,
     pub max_ammo: u32,
     pub weight: f64,
     pub invis_at_shot: f64,
@@ -229,8 +233,31 @@ pub struct Gun {
     pub hp: f64,
     /// how far the gun turns side to side, in degrees (360 = all the way round)
     pub yaw: f64,
+    /// how far to the left and right, when it can't go all the way round
+    pub swing: Option<(f64, f64)>,
     /// number in the model name, e.g. Gun_01 -> 1
     pub model_id: u32,
+}
+
+impl Gun {
+    /// The closest the gun can get to `up` and `turn` (left), in degrees. `more`
+    /// is the extra depression and elevation from equipment.
+    pub fn limit(&self, up: f32, turn: f32, more: (f64, f64)) -> (f32, f32) {
+        let turn = (turn as f64 + 180.0).rem_euclid(360.0) - 180.0;
+        let turn = self.swing.map_or(turn, |(left, right)| turn.clamp(-right.max(0.0), left.max(0.0)));
+        let (mut down, mut top) = (self.depression + more.0, self.elevation + more.1);
+        for (zone, off) in [(self.rear, 180.0 - turn.abs()), (self.front, turn.abs())] {
+            let Some(z) = zone else { continue };
+            let past = off - z.arc / 2.0;
+            if past <= self.ease {
+                let k = if past <= 0.0 { 0.0 } else { past / self.ease };
+                // equipment doesn't help inside a zone
+                down = if k == 0.0 { z.depression } else { z.depression * (1.0 - k) + self.depression * k };
+                top = if k == 0.0 { z.elevation } else { z.elevation * (1.0 - k) + self.elevation * k };
+            }
+        }
+        ((up as f64).clamp(-down, top.max(-down)) as f32, turn as f32)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -971,15 +998,17 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
     let key = v.tag_name().name();
     let s = ctx.guns.get(key).copied();
     let pitch = nums(mtext(v, s, "pitchLimits").unwrap_or("0 0"));
-    let rear = mchild(v, s, "extraPitchLimits")
-        .and_then(|e| child_text(e, "back"))
-        .map(nums)
-        .filter(|b| b.len() >= 2)
-        .map(|b| RearPitch {
+    let extra = mchild(v, s, "extraPitchLimits");
+    let zone = |name: &str| {
+        extra.and_then(|e| child_text(e, name)).map(nums).filter(|b| b.len() >= 2).map(|b| RearPitch {
             elevation: -b[0],
             depression: b[1],
             arc: b.get(2).copied().unwrap_or(0.0),
-        });
+        })
+    };
+    let (rear, front) = (zone("back"), zone("front"));
+    // the game's own default is 0.4 rad
+    let ease = extra.and_then(|e| child_text(e, "transition")).map(nums).and_then(|n| n.first().copied()).unwrap_or(0.4f64.to_degrees());
     let clip = mchild(v, s, "clip").map(|c| Clip {
         count: num(c, "count").unwrap_or(1.0) as u32,
         rate: num(c, "rate").unwrap_or(60.0),
@@ -1029,6 +1058,8 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         elevation: -pitch.first().copied().unwrap_or(0.0),
         depression: pitch.get(1).copied().unwrap_or(0.0),
         rear,
+        front,
+        ease,
         max_ammo: mnum(v, s, "maxAmmo").unwrap_or(0.0) as u32,
         weight: mnum(v, s, "weight").unwrap_or(0.0),
         invis_at_shot: mnum(v, s, "invisibilityFactorAtShot").unwrap_or(1.0),
@@ -1041,6 +1072,8 @@ fn parse_gun(v: Node, ctx: &Ctx) -> Gun {
         barrel: mchild(v, s, "armor").and_then(|a| child(a, "gun")).and_then(|g| nums(text(g)).first().copied()).unwrap_or(0.0),
         hp: mnum(v, s, "maxHealth").unwrap_or(0.0),
         yaw: mtext(v, s, "turretYawLimits").map(nums).filter(|y| y.len() == 2).map(|y| y[1] - y[0]).unwrap_or(360.0),
+        // the file counts to the right: "-10 12" is 10 left, 12 right
+        swing: mtext(v, s, "turretYawLimits").map(nums).filter(|y| y.len() == 2 && y[1] - y[0] < 359.0).map(|y| (-y[0], y[1])),
         model_id: model_number(mchild(v, s, "models")),
     }
 }
@@ -1249,6 +1282,35 @@ mod tests {
     use super::*;
 
     /// Runs against a real install: `BLITZ_PATH=... cargo test -- --nocapture`
+    /// Dragged guns stop where the game's own limits are.
+    #[test]
+    fn real_gun_limits() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = load(Path::new(&p)).unwrap();
+        let (mut front, mut lopsided) = (0, 0);
+        for t in &db.tanks {
+            for g in t.turrets.iter().flat_map(|x| &x.guns) {
+                for turn in (-360..=360).step_by(15) {
+                    let (up, at) = g.limit(-90.0, turn as f32, (0.0, 0.0));
+                    let (top, _) = g.limit(90.0, turn as f32, (0.0, 0.0));
+                    assert!(up <= top && at.abs() <= 180.0, "{} {turn}", t.key);
+                    if let Some((l, r)) = g.swing {
+                        assert!(at <= l as f32 + 0.01 && at >= -r as f32 - 0.01, "{}", t.key);
+                    }
+                }
+                if g.front.is_none() {
+                    assert_eq!(g.limit(-90.0, 0.0, (0.0, 0.0)).0, -g.depression as f32, "{}", t.key);
+                }
+                if let (Some(z), None) = (g.rear, g.swing) {
+                    assert_eq!(g.limit(-90.0, 180.0, (0.0, 0.0)).0, -z.depression as f32, "{}", t.key);
+                }
+                if let Some(z) = g.front { front += 1; println!("front {} {} -> {} arc {}", t.key, g.depression, z.depression, z.arc); }
+                if let Some((l, r)) = g.swing.filter(|s| s.0 != s.1) { lopsided += 1; println!("swing {} {l} left {r} right", t.key); }
+            }
+        }
+        println!("{front} guns with front limits, {lopsided} lopsided");
+    }
+
     #[test]
     fn dump_real_install() {
         let Ok(p) = std::env::var("BLITZ_PATH") else { return };

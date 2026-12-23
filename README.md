@@ -53,6 +53,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - shoot it w/ its own gun or a typical light/medium/heavy/td of the tier, standard or premium ammo
 - "x% of hits go in from here" + a best angle button that turns the hull for u
 - hull down + face hug views: gun at its real max angle, camera where the enemy's gun is
+- **grab the turret or gun and drag it**, stops at the gun's real limits. double-click = straight
 - **gun block**: the barrel's real hitbox, sliders for gun + turret, and the best block position for every tank. shows what the barrel stops from the enemy's view
 - toggle primary armor, spaced armor, mantlet, barrel
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom

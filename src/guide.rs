@@ -116,6 +116,7 @@ pub fn gun_block(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell, armor_f: f
     let (down, up) = (gun.depression as f32, gun.elevation as f32);
     let side = (gun.yaw as f32 / 2.0).min(30.0);
     let try_at = |up: f32, turn: f32| {
+        let (up, turn) = gun.limit(up, turn, (0.0, 0.0));
         let mut p = plain.clone();
         aim(&mut p, t, l, up, turn);
         let f = front_frame(&p, 0.0, s, 150);
@@ -125,7 +126,7 @@ pub fn gun_block(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell, armor_f: f
     let mut best = GunBlock { up: 0.0, turn: 0.0, gun_only: gun_only(t, l), barrel_mm: gun.barrel, what };
     for u in [0.0, -down, -down / 2.0, up / 2.0, up] {
         for k in [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0] {
-            let turn = side * k / 3.0;
+            let (u, turn) = gun.limit(u, side * k / 3.0, (0.0, 0.0));
             let (after, what) = try_at(u, turn);
             // a small gain isn't worth a stranger position
             if what.saved > best.what.saved * 1.1 + 0.001 && after < before + 0.01 {

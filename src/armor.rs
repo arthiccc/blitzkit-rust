@@ -133,6 +133,22 @@ pub fn turn_turret(plates: &mut [Plate], pivot: [f32; 3], yaw: f32, gun_only: bo
     }
 }
 
+/// How far along a ray a triangle is.
+pub fn ray_hits(from: [f32; 3], dir: [f32; 3], v: &[[f32; 3]; 3]) -> Option<f32> {
+    let (a, b) = (sub(v[1], v[0]), sub(v[2], v[0]));
+    let n = cross(dir, b);
+    let det = dot(a, n);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = sub(from, v[0]);
+    let u = dot(s, n) / det;
+    let q = cross(s, a);
+    let w = dot(dir, q) / det;
+    let k = dot(b, q) / det;
+    (u >= 0.0 && w >= 0.0 && u + w <= 1.0 && k > 0.0).then_some(k)
+}
+
 /// The point the turret turns around.
 pub fn turret_pivot(t: &Tank, l: Loadout) -> Option<[f32; 3]> {
     Some(add(t.chassis.get(l.chassis)?.hull_position, t.turret_position))

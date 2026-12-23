@@ -17,6 +17,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 - **textured tanks + legendary camos** in 3d, w/ their extra parts
 - **replays**: watch ur battles from above, w/ both teams' hp + damage
 - **map heatmaps** from ur own replays
+- **drag the turret and gun** w/ ur mouse, armor updates as u aim
 - **gun block**: what the barrel really stops, and the best position for every tank
 - **armor heatmap**, hull down + face hug views, best angle button
 - **best setup** for every tank, every pick says why

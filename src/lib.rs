@@ -152,6 +152,13 @@ enum Pose {
     GunBlock,
 }
 
+/// A turret or gun being dragged: degrees per point of mouse movement.
+#[derive(Clone, Copy)]
+struct Grab {
+    turn: f32,
+    up: f32,
+}
+
 struct ArmorView {
     pose: Pose,
     /// collision meshes per tank index, loaded on first view
@@ -162,8 +169,11 @@ struct ArmorView {
     layers: raster::Layers,
     show_gun: bool,
     show_barrel: bool,
-    /// gun up and turret turn in degrees, for `Pose::GunBlock`
+    /// gun up and turret left in degrees, for `Pose::GunBlock` and `by_hand`
     aim: (f32, f32),
+    /// the turret or gun was dragged, so `aim` wins over the pose
+    by_hand: bool,
+    grab: Option<Grab>,
     /// best gun block, and what it was worked out for
     block: Option<(String, Option<guide::GunBlock>)>,
     /// what the barrel does in the current frame
@@ -175,7 +185,7 @@ struct ArmorView {
     frame: Option<raster::Frame>,
     /// seconds the last sharp picture took
     took: f32,
-    last_cam: (f32, f32, f32),
+    last_cam: [f32; 5],
     texture: Option<egui::TextureHandle>,
     /// what the current frame was drawn for
     drawn: String,
@@ -253,6 +263,8 @@ impl App {
                 block: None,
                 took: 0.0,
                 last_cam: Default::default(),
+                by_hand: false,
+                grab: None,
                 barrel: raster::Block::default(),
                 shooter: Shooter::Own,
                 premium: false,
@@ -1215,7 +1227,15 @@ impl App {
             new_pose = Some(Pose::None);
         }
         if let Some(p) = new_pose {
+            // Front, Side and so on only move the camera
+            if p != Pose::None || av.pose != Pose::None {
+                av.by_hand = false;
+            }
             av.pose = p;
+        }
+        if av.cam_for != Some(i) {
+            av.by_hand = false;
+            av.grab = None;
         }
 
         // ---- geometry for this setup
@@ -1239,8 +1259,8 @@ impl App {
                     return;
                 };
                 ui.add(egui::Slider::new(&mut av.aim.0, -stats.depression as f32..=stats.elevation as f32).fixed_decimals(0).suffix("°").text("gun up"));
-                let side = if b.gun_only { t.turrets[l.turret].guns[l.gun].yaw as f32 / 2.0 } else { 60.0 };
-                ui.add(egui::Slider::new(&mut av.aim.1, -side..=side).fixed_decimals(0).suffix("°").text(if b.gun_only { "gun left" } else { "turret left" }));
+                let (left, right) = t.turrets[l.turret].guns[l.gun].swing.unwrap_or((180.0, 180.0));
+                ui.add(egui::Slider::new(&mut av.aim.1, -right as f32..=left as f32).fixed_decimals(0).suffix("°").text(if b.gun_only { "gun left" } else { "turret left" }));
                 if ui.button("★ Best").on_hover_text("Where the barrel stops the most of these shells, with a level enemy straight ahead").clicked() {
                     av.aim = (b.up, b.turn);
                 }
@@ -1256,13 +1276,17 @@ impl App {
                 }).color(garage::ORANGE));
             });
         }
-        let turn = if av.pose == Pose::GunBlock { av.aim.1 } else { 0.0 };
-        let gun_up = match av.pose {
-            Pose::None => 0.0,
-            Pose::GunBlock => av.aim.0.to_radians(),
-            Pose::HullDown => -stats.depression.to_radians() as f32,
-            Pose::FaceHug => stats.elevation.to_radians() as f32,
+        let gun = &t.turrets[self.loadout.turret].guns[self.loadout.gun];
+        let more = (stats.depression - gun.depression, stats.elevation - gun.elevation);
+        let (up, turn) = match av.pose {
+            _ if av.by_hand => av.aim,
+            Pose::None => (0.0, 0.0),
+            Pose::GunBlock => av.aim,
+            Pose::HullDown => (-stats.depression as f32, 0.0),
+            Pose::FaceHug => (stats.elevation as f32, 0.0),
         };
+        let (up, turn) = gun.limit(up, turn, more);
+        let gun_up = up.to_radians();
         let geo_key = format!("{i}:{}:{}:{}:{}:{}:{}:{gun_up}:{turn}", self.loadout.turret, self.loadout.gun, self.loadout.chassis, m.armor_f, av.show_gun, av.show_barrel);
         if !av.drawn.starts_with(&format!("{geo_key}|")) {
             av.plates = armor::assemble(raw, t, self.loadout, m.armor_f as f32);
@@ -1336,10 +1360,67 @@ impl App {
         let size = ui.available_size() - egui::vec2(0.0, 4.0);
         let (rect, resp) = ui.allocate_exact_size(size.max(egui::vec2(200.0, 150.0)), egui::Sense::click_and_drag());
         let cam = av.cam.as_mut().unwrap();
-        if resp.dragged() {
+        let eye_cam = *cam;
+        let (look_tris, plates) = (&av.look.tris, &av.plates);
+        let pick = |at: egui::Pos2| -> Option<Grab> {
+            let (dir, focal, right) = view_ray(&eye_cam, rect, at);
+            let eye = eye_cam.eye();
+            // the nearest thing under the mouse
+            let near = |best: Option<(f32, armor::Part)>, v: &[[f32; 3]; 3], part: armor::Part| match armor::ray_hits(eye, dir, v) {
+                Some(k) if best.is_none_or(|b| k < b.0) => Some((k, part)),
+                _ => best,
+            };
+            let hit = if textured {
+                look_tris.iter().fold(None, |b, t| near(b, &t.c.map(|c| c.at), t.part))
+            } else {
+                plates.iter().fold(None, |b, p| near(b, &p.v, p.part))
+            };
+            let (far, part) = hit?;
+            let on_gun = matches!(part, armor::Part::Gun | armor::Part::Barrel);
+            let fixed = guide::gun_only(t, self.loadout);
+            // a TD's casemate is part of the hull
+            if !on_gun && (part != armor::Part::Turret || fixed) {
+                return None;
+            }
+            let ring = if fixed { pivot } else { armor::turret_pivot(t, self.loadout)? };
+            let spot = armor::add(eye, armor::scale(dir, far));
+            let r = armor::sub(spot, ring);
+            // how far the spot moves on screen when the turret turns left. it should follow the
+            // mouse, except where it comes straight at the camera and would spin like mad
+            let reach = r[0].hypot(r[2]).max(0.8);
+            let across = r[2] * right[0] - r[0] * right[2];
+            let across = if across < -0.25 * reach { across.min(-0.6 * reach) } else { across.max(0.6 * reach) };
+            let arm = armor::dot(armor::sub(spot, pivot), armor::sub(spot, pivot)).sqrt().max(1.5);
+            let step = far / focal;
+            Some(Grab { turn: (step / across).to_degrees().clamp(-0.35, 0.35), up: if on_gun { (step / arm).to_degrees() } else { 0.0 } })
+        };
+        let grabbed = if resp.drag_started() {
+            ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).and_then(&pick)
+        } else {
+            av.grab.filter(|_| resp.dragged())
+        };
+        let over = grabbed.is_some() || (!resp.dragged() && resp.hover_pos().and_then(&pick).is_some());
+        av.grab = grabbed;
+        if resp.double_clicked() {
+            av.by_hand = false;
+            av.aim = (0.0, 0.0);
+            if av.pose != Pose::GunBlock {
+                av.pose = Pose::None;
+            }
+            ui.ctx().request_repaint();
+        } else if resp.dragged() {
             let d = resp.drag_delta();
-            cam.yaw -= d.x * 0.01;
-            cam.pitch = (cam.pitch + d.y * 0.01).clamp(-1.4, 1.5);
+            if let Some(g) = grabbed {
+                av.aim = gun.limit(up - d.y * g.up, turn + d.x * g.turn, more);
+                av.by_hand = av.pose != Pose::GunBlock;
+                ui.ctx().request_repaint();
+            } else {
+                cam.yaw -= d.x * 0.01;
+                cam.pitch = (cam.pitch + d.y * 0.01).clamp(-1.4, 1.5);
+            }
+        }
+        if over {
+            ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
         }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -1354,8 +1435,9 @@ impl App {
         }
         let mut buttons = vec![];
         // a slow computer gets a coarser picture while the tank moves, sharp once it stops
-        let moving = (cam.yaw, cam.pitch, cam.dist) != av.last_cam;
-        av.last_cam = (cam.yaw, cam.pitch, cam.dist);
+        let now = [cam.yaw, cam.pitch, cam.dist, up, turn];
+        let moving = now != av.last_cam;
+        av.last_cam = now;
         let coarse = moving && (if textured { av.look.took } else { av.took }) > 0.020;
         if coarse {
             ui.ctx().request_repaint();
@@ -1379,6 +1461,18 @@ impl App {
                 buttons.push((r, c, b.hovered()));
             }
         }
+        // where it points, once it isn't straight ahead
+        let aimed = (up.round() != 0.0 || turn.round() != 0.0).then(|| {
+            let side = |v: f32, plus: &str, minus: &str| if v.round() == 0.0 { None } else { Some(format!("{:.0}° {}", v.abs(), if v > 0.0 { plus } else { minus })) };
+            let what = if guide::gun_only(t, self.loadout) { "gun" } else { "turret" };
+            let parts: Vec<String> = [side(turn, "left", "right").map(|s| format!("{what} {s}")), side(up, "up", "down").map(|s| format!("gun {s}"))].into_iter().flatten().collect();
+            format!("{}   (double-click = straight)", parts.join(", "))
+        });
+        let show_aim = |p: &egui::Painter| {
+            if let Some(a) = &aimed {
+                p.text(rect.right_bottom() + egui::vec2(-10.0, -10.0), egui::Align2::RIGHT_BOTTOM, a, egui::FontId::proportional(13.0), Color32::from_gray(190));
+            }
+        };
         if textured {
             let (gun, turret) = (self.loadout.gun, self.loadout.turret);
             let camo = av.camo.and_then(|c| db.camos.get(c));
@@ -1386,7 +1480,8 @@ impl App {
             let p = ui.painter().with_clip_rect(rect);
             let name = camo.map(|c| &c.tank_name).filter(|n| !n.is_empty()).unwrap_or(&t.name);
             p.text(rect.min + egui::vec2(12.0, 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(26.0), Color32::WHITE);
-            p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", egui::FontId::proportional(12.0), Color32::from_gray(130));
+            p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag the turret or gun to aim, anywhere else to rotate", egui::FontId::proportional(12.0), Color32::from_gray(130));
+            show_aim(&p);
             camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, true);
             return;
         }
@@ -1442,9 +1537,10 @@ impl App {
                 }
             }
         }
-        p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag to rotate, scroll to zoom", font(12.0), Color32::from_gray(130));
+        p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag the turret or gun to aim, anywhere else to rotate", font(12.0), Color32::from_gray(130));
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
 
+        show_aim(&p);
         camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, false);
 
         // ---- readout next to the mouse
@@ -1596,6 +1692,18 @@ impl Look {
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
     }
+}
+
+/// The direction from the camera through a point on screen, points per metre at
+/// one metre away, and which way is right.
+fn view_ray(cam: &raster::Camera, rect: egui::Rect, at: egui::Pos2) -> ([f32; 3], f32, [f32; 3]) {
+    use armor::{add, cross, normalize, scale, sub};
+    let fwd = normalize(sub(cam.target, cam.eye()));
+    let right = normalize(cross(fwd, [0.0, 1.0, 0.0]));
+    let up = cross(right, fwd);
+    let focal = rect.height() / 2.0 / (cam.fov / 2.0).tan();
+    let d = (at - rect.center()) / focal;
+    (normalize(add(fwd, add(scale(right, d.x), scale(up, -d.y)))), focal, right)
 }
 
 /// The round camo buttons: (where, which camo, hovered).
