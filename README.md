@@ -140,7 +140,7 @@ the barrel shape comes from the tank's model, the one named piece w/o mantlet + 
 
 ## get it
 
-grab `blitzkit-rust.exe` from releases (or the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
+[download `blitzkit-rust.exe`](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe) (or get the newest one from the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
 
 only tested w/ the **steam** version of the game. the microsoft store version isn't supported and won't be.
 
