@@ -21,6 +21,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **[ ping ]**
 - added a Ping tab: the game's servers next to ur router and the internet, and where the lag comes from
+- it knows when a VPN is on, and tells u if ur connection is better with or without it
 - it only uses the internet after u press Start. everything else still works offline
 
 **[ tankopedia ]**

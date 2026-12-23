@@ -89,7 +89,8 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 
 **ping**
 - the game's own server list (asia, eu, na, every cluster), next to ur router + the internet
-- tells u where lag comes from: ur wifi, ur internet line, one server or all of them
+- tells u where lag comes from: ur wifi, ur internet line, ur vpn, one server or all of them
+- vpn on? turn it on or off while it runs and it says if that made it better or worse
 - ping, loss, jitter + a graph, last minute or last 10. leave it on while u play, look after
 - the only part that uses the internet, and only after u press Start
 
