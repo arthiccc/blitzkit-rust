@@ -54,7 +54,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - setup + all stats fit on a 1080p screen, no scrolling
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
-- **how far they spot u**: put ur tank on the map, ur mouse is the enemy. still, driving, fired in the open, fired from an opaque bush, against the average IX-X or VIII-IX tank w/ optics
+- **how far they spot u**: put ur tank on the map, ur mouse is the enemy. still, driving, fired in the open, fired from an opaque bush, against the average IX-X or VIII-IX tank w/ optics. 36 maps to pick from
 - track repair time, w/ + w/o the maxed Repairs skill, same as the garage
 - every stat ranked vs same tier + class, same tier, or all tanks
 

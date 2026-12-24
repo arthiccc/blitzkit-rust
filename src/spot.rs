@@ -124,22 +124,80 @@ impl Spot {
         let view = self.own.or(average.map(|a| a.0)).unwrap_or(250.0);
         let lines = lines(s, view, self.bush / 100.0);
 
-        let wide = ui.available_width() >= 760.0;
-        let size = if wide { 400.0 } else { ui.available_width().min(400.0) };
+        const SIDE: f32 = 430.0;
+        let width = ui.available_width();
+        let wide = width >= 760.0;
+        let size = if wide { 400.0 } else { width.min(400.0) };
+        // room for the map pictures next to the numbers, or else they go under them
+        let beside = width - size - SIDE - 40.0 >= 480.0;
         if wide {
             ui.horizontal_top(|ui| {
                 self.map(ui, db, icons, &lines, size);
                 ui.add_space(12.0);
-                ui.vertical(|ui| self.side(ui, db, &tiers, pair, average, view, &lines));
+                ui.vertical(|ui| {
+                    ui.set_max_width(SIDE.min(width - size - 24.0));
+                    self.side(ui, &tiers, pair, average, view, &lines);
+                });
+                if beside {
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| self.pick_map(ui, db, icons));
+                }
             });
         } else {
             self.map(ui, db, icons, &lines, size);
-            self.side(ui, db, &tiers, pair, average, view, &lines);
+            self.side(ui, &tiers, pair, average, view, &lines);
+        }
+        if !beside {
+            ui.add_space(4.0);
+            self.pick_map(ui, db, icons);
         }
     }
 
+    /// Every map as a small picture to click.
+    fn pick_map(&mut self, ui: &mut Ui, db: &Db, icons: &mut Icons) {
+        const TILE: f32 = 78.0;
+        let mut fresh = 0;
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (k, m) in db.maps.iter().enumerate().filter(|(_, m)| !m.is_part()) {
+                let (rect, r) = ui.allocate_exact_size(vec2(TILE, TILE), Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                p.rect_filled(rect, 4.0, Color32::from_rgb(24, 30, 34));
+                // two new pictures a frame, so opening a tank doesn't stutter
+                if icons.has_minimap(&m.key) || fresh < 2 {
+                    fresh += !icons.has_minimap(&m.key) as u32;
+                    if let Some(t) = icons.minimap(ui.ctx(), &m.key) {
+                        let on = r.hovered() || self.map == Some(k);
+                        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        p.image(t.id(), rect, uv, Color32::from_gray(if on { 255 } else { 170 }));
+                    }
+                } else {
+                    ui.ctx().request_repaint();
+                }
+                let g = p.layout(m.name.clone(), FontId::proportional(11.0), Color32::WHITE, TILE - 6.0);
+                let strip = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - g.size().y - 4.0), rect.max);
+                p.rect_filled(strip, 0.0, Color32::from_black_alpha(170));
+                p.galley(strip.min + vec2(3.0, 2.0), g, Color32::WHITE);
+                if self.map == Some(k) {
+                    p.rect_stroke(rect, 4.0, Stroke::new(2.0, FIRED_BUSH), egui::StrokeKind::Inside);
+                }
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.map = Some(k);
+                }
+            }
+        });
+    }
+
     fn map(&mut self, ui: &mut Ui, db: &Db, icons: &mut Icons, lines: &[Line; 5], size: f32) {
-        let map = *self.map.get_or_insert_with(|| (0..db.maps.len()).find(|k| icons.minimap(ui.ctx(), &db.maps[*k].key).is_some()).unwrap_or(0));
+        let map = *self.map.get_or_insert_with(|| {
+            // Ghost Factory, or whatever has a picture
+            let mut order: Vec<usize> = (0..db.maps.len()).collect();
+            order.sort_by_key(|k| db.maps[*k].key != "plant");
+            order.into_iter().find(|k| icons.minimap(ui.ctx(), &db.maps[*k].key).is_some()).unwrap_or(0)
+        });
         let m: Option<&Map> = db.maps.get(map);
         let key = m.map(|m| m.key.as_str()).unwrap_or("");
         let picture = icons.minimap(ui.ctx(), key);
@@ -191,8 +249,7 @@ impl Spot {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn side(&mut self, ui: &mut Ui, db: &Db, tiers: &[[u32; 2]], pair: [u32; 2], average: Option<(f64, usize)>, view: f64, lines: &[Line; 5]) {
+    fn side(&mut self, ui: &mut Ui, tiers: &[[u32; 2]], pair: [u32; 2], average: Option<(f64, usize)>, view: f64, lines: &[Line; 5]) {
         egui::Grid::new("spotted").spacing([14.0, 6.0]).show(ui, |ui| {
             for (name, d, color, tip) in lines {
                 ui.horizontal(|ui| {
@@ -264,15 +321,6 @@ impl Spot {
             ui.label("Bush").on_hover_text("How much camo the bush adds. The game doesn't say, and bushes differ. 50% is what WotInspector counts for a usual one.");
             ui.add(egui::Slider::new(&mut self.bush, 0.0..=80.0).suffix("%").fixed_decimals(0));
             ui.label(RichText::new("estimate").weak());
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Map");
-            let name = self.map.and_then(|k| db.maps.get(k)).map(|m| m.name.as_str()).unwrap_or("none");
-            egui::ComboBox::from_id_salt("spot map").selected_text(name).show_ui(ui, |ui| {
-                for (k, m) in db.maps.iter().enumerate() {
-                    ui.selectable_value(&mut self.map, Some(k), &m.name);
-                }
-            });
         });
         ui.add_space(4.0);
         let note = "Uses your equipment above. Camo paint and crew skills aren't counted. Closer than 50 m they always see you.";

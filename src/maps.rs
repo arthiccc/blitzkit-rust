@@ -26,6 +26,11 @@ impl Map {
         self.key == key || (id != 0 && self.id == id) || self.is_mode(key)
     }
 
+    /// "Mines - Hill" is a corner of "Mines", with the rest of the picture grayed out.
+    pub fn is_part(&self) -> bool {
+        self.key.rsplit_once('_').is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    }
+
     /// "port_dominance" is played on "port"
     fn is_mode(&self, key: &str) -> bool {
         key.strip_prefix(self.key.as_str()).and_then(|r| r.strip_prefix('_')).is_some_and(|r| r.starts_with(char::is_alphabetic) && r != "old")
@@ -201,6 +206,13 @@ fn ramp(v: f32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_parts_of_maps() {
+        let part = |k: &str| Map { key: k.into(), id: 0, name: String::new(), spawns: Default::default() }.is_part();
+        assert!(part("rudniki_02") && part("canal_01"));
+        assert!(!part("rudniki") && !part("desert_train") && !part("savanna_old"));
+    }
 
     #[test]
     fn reads_maps() {

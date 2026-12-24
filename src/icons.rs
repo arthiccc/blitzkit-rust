@@ -77,6 +77,11 @@ impl Icons {
         self.sprite(ctx, path, points)
     }
 
+    /// Whether the picture has been looked for already.
+    pub fn has_minimap(&self, map: &str) -> bool {
+        self.textures.contains_key(&(format!("minimap/{map}"), 0))
+    }
+
     /// The in-battle minimap, at full size. Its file name isn't fixed, so this takes
     /// the biggest picture in the map's folder.
     pub fn minimap(&mut self, ctx: &egui::Context, map: &str) -> Option<TextureHandle> {

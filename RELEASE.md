@@ -15,7 +15,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 ## new in 0.2.3
 
 **[ tankopedia ]**
-- added **how far they spot u**: put ur tank on the map, ur mouse is the enemy
+- added **how far they spot u**: put ur tank on the map, ur mouse is the enemy. every map is there
 - shows sitting still, driving, fired in the open and fired from an opaque bush
 - the enemy is the average tank u meet at ur tier w/ optics on. change tier, class, gear or type a view range
 - what a bush hides is an estimate (50%, u can drag it). the game files don't say
