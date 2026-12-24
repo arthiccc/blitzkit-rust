@@ -36,9 +36,9 @@ jobs:
           if ($v.FileDescription -ne "BlitzKit Rust") { exit 1 }
           Add-Type -AssemblyName System.Drawing
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path target/release/blitzkit-rust.exe).Path)
-          $c = $icon.ToBitmap().GetPixel(16, 20)
-          "icon $($icon.Width)x$($icon.Height), a pixel on the turret: $($c.R) $($c.G) $($c.B)"
-          if ($c.R -lt 230 -or $c.B -lt 180) { exit 1 }
+          $c = $icon.ToBitmap().GetPixel(15, 3)
+          "icon $($icon.Width)x$($icon.Height), a pixel on the helmet: $($c.R) $($c.G) $($c.B)"
+          if ($c.R -lt 230 -or $c.B -gt 90) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: blitzkit-rust-windows
