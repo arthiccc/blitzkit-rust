@@ -20,6 +20,8 @@ think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app
 
 ![Legendary camos in full 3D. Armor heatmap for any shell and angle. Grab the turret and gun. Hull down and face hug views. Pen or bounce. The best angle. Gun block. Best setup. One file, no account, works offline. A guide for every tank. Sort by anything. Every stat ranked. Search that gets you, typos and all. 14 tank mechanics to filter by. Any module, any shell. 0 bytes uploaded. Relive every battle from above. HP and damage of both teams. Map heatmaps from your own replays. 6 tanks side by side. 36 crew voice moments.](docs/features.webp)
 
+![dragging a tank on the map to see how far away it gets spotted](docs/spotting.gif)
+
 ![turning the IS-7's armor, tracks on and off](docs/tracks.webp)
 
 ![dragging the turret and gun of a Sheridan in its legendary camo](docs/drag.webp)
