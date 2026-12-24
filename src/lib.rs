@@ -24,6 +24,7 @@ mod rows;
 mod search;
 mod skins;
 mod sort;
+mod spot;
 mod steam;
 mod texture;
 mod voices;
@@ -103,6 +104,7 @@ struct App {
     selected: Option<usize>,
     loadout: Loadout,
     setup: Setup,
+    spot: spot::Spot,
     scope: Scope,
     peers: Option<PeerCache>,
 
@@ -249,6 +251,7 @@ impl App {
             selected: None,
             loadout: Loadout::default(),
             setup: Setup::default(),
+            spot: spot::Spot::default(),
             scope: Scope::TierClass,
             peers: None,
             compare: vec![],
@@ -962,6 +965,9 @@ impl App {
             let peers = self.peers.as_ref().map(|p| &p.values).unwrap_or(&empty);
 
             stat_table(ui, &all_rows, peers);
+
+            ui.add_space(6.0);
+            self.spot.show(ui, db, t, &s, &mut self.icons);
 
             // ------------------------------------------------ shells
             ui.add_space(6.0);

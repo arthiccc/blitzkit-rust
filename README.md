@@ -51,9 +51,10 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - garage style loadout w/ the game's own icons (read from ur install). click to fit, hover to see what changes, for every shell not just the picked one
 - **best setup** for every tank: full equipment/provisions/consumables, 3 goals (all-round, damage, survival), one click or auto. every pick says why
 - short guide per tank: how to trade, hull-down or not, best hull angle, which shell when
-- whole page fits on a 1080p screen, no scrolling
+- setup + all stats fit on a 1080p screen, no scrolling
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
+- **how far they spot u**: put ur tank on the map, ur mouse is the enemy. still, driving, fired in the open, fired from an opaque bush, against the average IX-X or VIII-IX tank w/ optics
 - track repair time, w/ + w/o the maxed Repairs skill, same as the garage
 - every stat ranked vs same tier + class, same tier, or all tanks
 
