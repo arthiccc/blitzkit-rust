@@ -251,7 +251,7 @@ impl App {
             selected: None,
             loadout: Loadout::default(),
             setup: Setup::default(),
-            spot: spot::Spot::default(),
+            spot: spot::Spot::load(cc.storage.and_then(|s| s.get_string("spotting"))),
             scope: Scope::TierClass,
             peers: None,
             compare: vec![],
@@ -492,6 +492,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("install_path", self.path.clone());
         storage.set_string("replay_folder", self.battles.folder.clone());
+        storage.set_string("spotting", self.spot.saved());
         storage.set_string("ping_region", self.ping.region().to_string());
         storage.set_string("auto_fit", self.guide.auto_fit.to_string());
     }
@@ -967,7 +968,7 @@ impl App {
             stat_table(ui, &all_rows, peers);
 
             ui.add_space(6.0);
-            self.spot.show(ui, db, t, &s, &mut self.icons);
+            self.spot.show(ui, db, t, &s, &m, &mut self.icons);
 
             // ------------------------------------------------ shells
             ui.add_space(6.0);

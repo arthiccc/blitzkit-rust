@@ -20,7 +20,7 @@ think [BlitzKit](https://github.com/blitzkit/blitzkit) but as a rust desktop app
 
 ![Legendary camos in full 3D. Armor heatmap for any shell and angle. Grab the turret and gun. Hull down and face hug views. Pen or bounce. The best angle. Gun block. Best setup. One file, no account, works offline. A guide for every tank. Sort by anything. Every stat ranked. Search that gets you, typos and all. 14 tank mechanics to filter by. Any module, any shell. 0 bytes uploaded. Relive every battle from above. HP and damage of both teams. Map heatmaps from your own replays. 6 tanks side by side. 36 crew voice moments.](docs/features.webp)
 
-![dragging a tank on the map to see how far away it gets spotted](docs/spotting.gif)
+![dragging a tank on the map to see how far away it gets spotted](docs/camo.gif)
 
 ![turning the IS-7's armor, tracks on and off](docs/tracks.webp)
 
@@ -56,7 +56,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - setup + all stats fit on a 1080p screen, no scrolling
 - dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
-- **how far they spot u**: put ur tank on the map, ur mouse is the enemy. still, driving, fired in the open, fired from an opaque bush, against the average IX-X or VIII-IX tank w/ optics. 36 maps to pick from
+- **how far they spot u**: put ur tank on the map, ur mouse is the enemy. still, driving, fired in the open, fired from an opaque bush, against the average IX-X or VIII-IX tank w/ optics. counts ur camo paint, net and Camouflage skill. 36 maps to pick from
 - track repair time, w/ + w/o the maxed Repairs skill, same as the garage
 - every stat ranked vs same tier + class, same tier, or all tanks
 

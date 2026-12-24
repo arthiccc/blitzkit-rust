@@ -89,11 +89,15 @@ pub struct Spot {
     own: Option<f64>,
     /// what an opaque bush adds, in percent
     bush: f64,
+    /// which camo paint is on: 0 for none, then weakest to strongest
+    paint: usize,
+    /// level of the Camouflage crew skill, 0 to 7
+    skill: u32,
 }
 
 impl Default for Spot {
     fn default() -> Self {
-        Spot { map: None, at: None, lower: false, class: None, gear: Gear::Optics, own: None, bush: 50.0 }
+        Spot { map: None, at: None, lower: false, class: None, gear: Gear::Optics, own: None, bush: 50.0, paint: 1, skill: 0 }
     }
 }
 
@@ -105,24 +109,60 @@ const FIRED: Color32 = Color32::from_rgb(240, 84, 72);
 /// (name, distance, color of its circle, explanation)
 type Line = (&'static str, f64, Option<Color32>, &'static str);
 
-fn lines(s: &Stats, view: f64, bush: f64) -> [Line; 5] {
+/// How well the tank hides, from 0 to 1.
+#[derive(Clone, Copy)]
+struct Camo {
+    still: f64,
+    moving: f64,
+    /// what's left of it after a shot, as a factor
+    fired: f64,
+}
+
+/// The skill multiplies the tank's own camo, then the net and the paint are added
+/// (measured by the Blitz community; the garage adds the skill up wrong). A shot
+/// takes the same share of all of it.
+fn camo(s: &Stats, net: [f64; 2], skill: f64, paint: f64) -> Camo {
+    let total = |all: f64, net: f64| (all - net) * (1.0 + skill) + net + paint;
+    Camo { still: total(s.camo_still, net[0]), moving: total(s.camo_moving, net[1]), fired: s.gun.invis_at_shot }
+}
+
+fn lines(c: Camo, view: f64, bush: f64) -> [Line; 5] {
     [
-        ("Still, behind a bush", distance(view, s.camo_still + bush), Some(HIDDEN), "You haven't fired and a bush covers the whole tank."),
-        ("Still, in the open", distance(view, s.camo_still), Some(STILL), "You haven't fired and nothing covers you."),
-        ("Driving, in the open", distance(view, s.camo_moving), None, "You're moving and nothing covers you."),
-        ("Fired, opaque bush", distance(view, s.camo_shot_still + bush), Some(FIRED_BUSH), "Back up until the bush in front turns opaque (about 15 m), then fire. It keeps hiding you, only your tank's own camo drops."),
-        ("Fired, see-through bush or none", distance(view, s.camo_shot_still), Some(FIRED), "A bush you can see through stops hiding you when you fire, so it's the same as having none."),
+        ("Still, behind a bush", distance(view, c.still + bush), Some(HIDDEN), "You haven't fired and a bush covers the whole tank."),
+        ("Still, in the open", distance(view, c.still), Some(STILL), "You haven't fired and nothing covers you."),
+        ("Driving, in the open", distance(view, c.moving), None, "You're moving and nothing covers you."),
+        ("Fired, opaque bush", distance(view, c.still * c.fired + bush), Some(FIRED_BUSH), "Back up until the bush in front turns opaque (about 15 m), then fire. It keeps hiding you, only your tank's own camo drops."),
+        ("Fired, see-through bush or none", distance(view, c.still * c.fired), Some(FIRED), "A bush you can see through stops hiding you when you fire, so it's the same as having none."),
     ]
 }
 
 impl Spot {
-    pub fn show(&mut self, ui: &mut Ui, db: &Db, t: &Tank, s: &Stats, icons: &mut Icons) {
+    /// The paint and skill level, to remember them.
+    pub fn saved(&self) -> String {
+        format!("{} {}", self.paint, self.skill)
+    }
+
+    pub fn load(saved: Option<String>) -> Self {
+        let mut s = Spot::default();
+        if let Some((paint, skill)) = saved.as_deref().and_then(|v| v.split_once(' ')) {
+            s.paint = paint.parse().unwrap_or(s.paint).min(9);
+            s.skill = skill.parse().unwrap_or(s.skill).min(7);
+        }
+        s
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, db: &Db, t: &Tank, s: &Stats, m: &Mods, icons: &mut Icons) {
         ui.label(RichText::new("HOW FAR THEY SPOT YOU").size(12.0).strong().color(Color32::WHITE));
         let tiers = battles(t.tier);
         let pair = if self.lower { tiers.last() } else { tiers.first() }.copied().unwrap_or([t.tier; 2]);
         let average = enemy_view(db, pair, self.class, self.gear);
         let view = self.own.or(average.map(|a| a.0)).unwrap_or(250.0);
-        let lines = lines(s, view, self.bush / 100.0);
+        let class = t.class.game_tag();
+        let paints = db.catalog.paints.get(class).map(Vec::as_slice).unwrap_or(&[]);
+        let paint = self.paint.checked_sub(1).and_then(|k| paints.get(k.min(paints.len().saturating_sub(1)))).copied().unwrap_or(0.0);
+        let net = [m.camo_still_add(class), m.camo_moving_add(class)];
+        let camo = camo(s, net, self.skill as f64 * db.catalog.camo_skill, paint);
+        let lines = lines(camo, view, self.bush / 100.0);
 
         const SIDE: f32 = 430.0;
         let width = ui.available_width();
@@ -136,7 +176,7 @@ impl Spot {
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(SIDE.min(width - size - 24.0));
-                    self.side(ui, &tiers, pair, average, view, &lines);
+                    self.side(ui, &tiers, pair, average, view, &lines, paints, db.catalog.camo_skill);
                 });
                 if beside {
                     ui.add_space(12.0);
@@ -145,7 +185,7 @@ impl Spot {
             });
         } else {
             self.map(ui, db, icons, &lines, size);
-            self.side(ui, &tiers, pair, average, view, &lines);
+            self.side(ui, &tiers, pair, average, view, &lines, paints, db.catalog.camo_skill);
         }
         if !beside {
             ui.add_space(4.0);
@@ -249,7 +289,8 @@ impl Spot {
         }
     }
 
-    fn side(&mut self, ui: &mut Ui, tiers: &[[u32; 2]], pair: [u32; 2], average: Option<(f64, usize)>, view: f64, lines: &[Line; 5]) {
+    #[allow(clippy::too_many_arguments)]
+    fn side(&mut self, ui: &mut Ui, tiers: &[[u32; 2]], pair: [u32; 2], average: Option<(f64, usize)>, view: f64, lines: &[Line; 5], paints: &[f64], per_level: f64) {
         egui::Grid::new("spotted").spacing([14.0, 6.0]).show(ui, |ui| {
             for (name, d, color, tip) in lines {
                 ui.horizontal(|ui| {
@@ -267,6 +308,22 @@ impl Spot {
         ui.add(egui::Label::new(RichText::new(advice(lines)).color(Color32::WHITE)).wrap());
         ui.add_space(8.0);
 
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Your camo paint").on_hover_text("The game shows the number on each camo: + a few % to concealment. Some give nothing.");
+            let picked = self.paint.min(paints.len());
+            if ui.selectable_label(picked == 0, "None").clicked() {
+                self.paint = 0;
+            }
+            for (k, v) in paints.iter().enumerate() {
+                if ui.selectable_label(picked == k + 1, format!("+{:.0}%", v * 100.0)).clicked() {
+                    self.paint = k + 1;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Camouflage skill").on_hover_text(format!("The crew skill. Each level makes the tank's own camo {:.0}% better.", per_level * 100.0));
+            ui.add(egui::Slider::new(&mut self.skill, 0..=7));
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("Battle");
             for (k, p) in tiers.iter().enumerate() {
@@ -323,7 +380,7 @@ impl Spot {
             ui.label(RichText::new("estimate").weak());
         });
         ui.add_space(4.0);
-        let note = "Uses your equipment above. Camo paint and crew skills aren't counted. Closer than 50 m they always see you.";
+        let note = "Your Camouflage Net counts too, pick it above. Closer than 50 m they always see you.";
         ui.add(egui::Label::new(RichText::new(note).weak().small()).wrap());
     }
 }
@@ -371,6 +428,49 @@ mod tests {
     }
 
     #[test]
+    fn remembers_paint_and_skill() {
+        let s = Spot { paint: 2, skill: 7, ..Spot::default() };
+        let back = Spot::load(Some(s.saved()));
+        assert_eq!((back.paint, back.skill), (2, 7));
+        assert_eq!(Spot::load(Some("x 99".into())).skill, 7);
+        assert_eq!(Spot::load(None).paint, 1);
+    }
+
+    #[test]
+    fn paint_and_skill_hide_you() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = crate::data::load(std::path::Path::new(&p)).unwrap();
+        assert_eq!(db.catalog.camo_skill, 0.03);
+        assert_eq!(db.catalog.paints["lightTank"], vec![0.03]);
+        assert_eq!(db.catalog.paints["heavyTank"], vec![0.02]);
+        let t = db.tanks.iter().find(|t| t.key.contains("XM551")).unwrap();
+        let mut m = Mods::default();
+        db.catalog.devices["camouflageNet"].apply(&mut m);
+        let s = t.stats(t.top_loadout(), &m).unwrap();
+        let net = [m.camo_still_add("lightTank"), m.camo_moving_add("lightTank")];
+        // 25.4% x 1.21 + 12% net + 3% paint, the net giving half of that on the move
+        let c = camo(&s, net, 0.21, 0.03);
+        assert!((c.still - (0.254 * 1.21 + 0.12 + 0.03)).abs() < 1e-9, "{}", c.still);
+        assert!((c.moving - (0.254 * 1.21 + 0.06 + 0.03)).abs() < 1e-9, "{}", c.moving);
+        for n in ["XM551 Sheridan", "T-100 LT", "Object 268", "E 100"] {
+            let Some(t) = db.tanks.iter().find(|t| t.name == n) else { continue };
+            let class = t.class.game_tag();
+            let bare = t.stats(t.top_loadout(), &Mods::default()).unwrap();
+            let net = [m.camo_still_add(class), m.camo_moving_add(class)];
+            let netted = t.stats(t.top_loadout(), &m).unwrap();
+            let paint = db.catalog.paints[class][0];
+            for (what, c) in [
+                ("bare", camo(&bare, [0.0; 2], 0.0, 0.0)),
+                ("paint", camo(&bare, [0.0; 2], 0.0, paint)),
+                ("paint+skill", camo(&bare, [0.0; 2], 0.21, paint)),
+                ("paint+skill+net", camo(&netted, net, 0.21, paint)),
+            ] {
+                println!("ZC {n} {what}: {}", lines(c, 269.0, 0.5).iter().map(|l| format!("{:.0}", l.1)).collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+
+    #[test]
     fn battles_are_two_tiers() {
         assert_eq!(battles(9), vec![[9, 10], [8, 9]]);
         assert_eq!(battles(10), vec![[9, 10]]);
@@ -387,7 +487,7 @@ mod tests {
         assert!((240.0..265.0).contains(&stock) && optics > stock * 1.04 && full > optics * 1.03);
         for (name, t) in ["T-100 LT", "Object 268", "E 100"].iter().filter_map(|n| db.tanks.iter().find(|t| t.name == *n).map(|t| (n, t))) {
             let s = t.stats(t.top_loadout(), &Mods::default()).unwrap();
-            let l = lines(&s, optics, 0.5);
+            let l = lines(camo(&s, [0.0; 2], 0.0, 0.0), optics, 0.5);
             println!("{name}: {}", l.iter().map(|l| format!("{} {:.0}", l.0, l.1)).collect::<Vec<_>>().join(", "));
             assert!(l[0].1 <= l[1].1 && l[1].1 <= l[4].1 && l[3].1 < l[4].1);
             // every distance on the way out has a verdict that fits it

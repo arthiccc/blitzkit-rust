@@ -298,6 +298,10 @@ pub struct Catalog {
     pub hit_chance: HashMap<String, f64>,
     /// extra repair speed from the maxed Repairs skill
     pub repair_skill: f64,
+    /// extra camo from each level of the Camouflage skill, 0.03 = +3%
+    pub camo_skill: f64,
+    /// class -> what a camo paint adds, weakest first. Which one a paint gives depends on the paint.
+    pub paints: HashMap<String, Vec<f64>>,
     /// skills tanks get in special modes, by key
     pub skills: HashMap<String, Item>,
     /// combat role -> the skills it brings
@@ -440,11 +444,26 @@ pub fn load_catalog(common: &Path, strings: &Strings) -> (Catalog, Vec<String>) 
     }
     // crew skills go up to level 7
     if let Some(src) = common.parent().and_then(Path::parent).and_then(|p| dvpl::read_string(&p.join("tankmen").join("avatar.xml.dvpl")).ok()) {
-        let level = Document::parse(&src).ok().and_then(|doc| {
-            let skill = doc.descendants().find(|n| n.has_tag_name("repairSpeedFactorPerLevel"))?;
-            skill.text()?.trim().parse::<f64>().ok()
-        });
-        cat.repair_skill = 7.0 * level.unwrap_or(0.0);
+        if let Ok(doc) = Document::parse(&src) {
+            let level = |tag: &str| doc.descendants().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()?.trim().parse::<f64>().ok());
+            cat.repair_skill = 7.0 * level("repairSpeedFactorPerLevel").unwrap_or(0.0);
+            cat.camo_skill = level("camouflageFactorPerLevel").unwrap_or(0.0);
+        }
+    }
+    if let Some(src) = read("camouflages.xml") {
+        if let Ok(doc) = Document::parse(&src) {
+            let categories = child(doc.root_element(), "invisibility").and_then(|c| child(c, "categories"));
+            // one category in the list is stronger, but no paint uses it
+            let used: std::collections::HashSet<&str> = doc.descendants().filter(|n| n.has_tag_name("category")).filter_map(|n| n.text()).map(str::trim).collect();
+            for class in categories.into_iter().flat_map(elems).filter(|c| used.contains(c.tag_name().name())).flat_map(elems) {
+                let Some(v) = class.text().and_then(|t| t.trim().parse::<f64>().ok()).filter(|v| *v > 0.0) else { continue };
+                let all = cat.paints.entry(class.tag_name().name().to_string()).or_default();
+                if !all.contains(&v) {
+                    all.push(v);
+                    all.sort_by(f64::total_cmp);
+                }
+            }
+        }
     }
     // only the regular-battle lists; event modes have their own files
     if let Some(src) = read("consumables/common.xml") {

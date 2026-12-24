@@ -1,4 +1,4 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.3/blitzkit-rust.exe)
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.4/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
 
@@ -10,9 +10,15 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
 
-![dragging a tank on the map to see how far away it gets spotted](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/spotting.gif)
+![dragging a tank on the map to see how far away it gets spotted](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/camo.gif)
 
-## new in 0.2.3
+## new in 0.2.4
+
+**[ tankopedia ]**
+- the spotting map now counts **ur camo paint** (+2 to +4%, by class) and the **Camouflage crew skill**, 0 to 7
+- it remembers both, so set them once
+
+## from 0.2.3
 
 **[ tankopedia ]**
 - added **how far they spot u**: put ur tank on the map, ur mouse is the enemy. every map is there
