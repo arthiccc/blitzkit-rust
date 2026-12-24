@@ -15,7 +15,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 ## new in 0.2.5
 
 **[ app ]**
-- new icon: three shells as a bar chart
+- new icon: a tank from above
 
 ## from 0.2.4
 
