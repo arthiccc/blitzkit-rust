@@ -97,7 +97,7 @@ pub struct Spot {
 
 impl Default for Spot {
     fn default() -> Self {
-        Spot { map: None, at: None, lower: false, class: None, gear: Gear::Optics, own: None, bush: 50.0, paint: 1, skill: 0 }
+        Spot { map: None, at: None, lower: false, class: None, gear: Gear::Optics, own: None, bush: 50.0, paint: 1, skill: 7 }
     }
 }
 
@@ -433,7 +433,8 @@ mod tests {
         let back = Spot::load(Some(s.saved()));
         assert_eq!((back.paint, back.skill), (2, 7));
         assert_eq!(Spot::load(Some("x 99".into())).skill, 7);
-        assert_eq!(Spot::load(None).paint, 1);
+        let new = Spot::load(None);
+        assert_eq!((new.paint, new.skill), (1, 7));
     }
 
     #[test]

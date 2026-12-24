@@ -16,7 +16,7 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **[ tankopedia ]**
 - the spotting map now counts **ur camo paint** (+2 to +4%, by class) and the **Camouflage crew skill**, 0 to 7
-- it remembers both, so set them once
+- the skill starts maxed (7). it remembers both, so set them once
 
 ## from 0.2.3
 
