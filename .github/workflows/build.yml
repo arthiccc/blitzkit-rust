@@ -28,6 +28,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release
       - run: cargo build --release
+      - name: The exe has its icon and name
+        shell: pwsh
+        run: |
+          $v = (Get-Item target/release/blitzkit-rust.exe).VersionInfo
+          "$($v.FileDescription) $($v.FileVersion)"
+          if ($v.FileDescription -ne "BlitzKit Rust") { exit 1 }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path target/release/blitzkit-rust.exe).Path)
+          $c = $icon.ToBitmap().GetPixel(12, 17)
+          "icon $($icon.Width)x$($icon.Height), a pixel on the hull: $($c.R) $($c.G) $($c.B)"
+          if ($c.R -lt 200 -or $c.B -gt 120) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: blitzkit-rust-windows

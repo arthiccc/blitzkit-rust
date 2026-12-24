@@ -1,4 +1,4 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.2/blitzkit-rust.exe)
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.3/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
 
@@ -12,7 +12,11 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 ![armor view with tracks](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/tracks.gif)
 
-## new in 0.2.2
+## new in 0.2.3
+
+- the app has its own icon now, on the desktop and in the taskbar
+
+## from 0.2.2
 
 **[ armor ]**
 - added tracks and wheels. a shell loses their armor once (20 mm on the IS-7) and flies on

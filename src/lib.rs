@@ -51,8 +51,9 @@ pub fn options() -> eframe::NativeOptions {
             least = [200.0, 200.0];
         }
     }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("assets/icon.png is a png");
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("BlitzKit Rust").with_inner_size(size).with_min_inner_size(least),
+        viewport: egui::ViewportBuilder::default().with_icon(icon).with_title("BlitzKit Rust").with_inner_size(size).with_min_inner_size(least),
         ..Default::default()
     }
 }
