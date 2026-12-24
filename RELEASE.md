@@ -10,12 +10,12 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
 
-![dragging a tank on the map to see how far away it gets spotted](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/camo.gif)
+![the new logo drawing itself](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/icon.gif)
 
 ## new in 0.2.5
 
 **[ app ]**
-- new icon: a tank commander, drawn by hand
+- new logo: a tank commander, sketch style
 
 ## from 0.2.4
 
