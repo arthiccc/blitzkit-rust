@@ -309,7 +309,7 @@ impl Spot {
         ui.add_space(8.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("Your camo paint").on_hover_text("The game shows the number on each camo: + a few % to concealment. Some give nothing.");
+            ui.label("Your camouflage").on_hover_text("The one you put on the tank. The game shows its number: +% to concealment. Some give nothing.");
             let picked = self.paint.min(paints.len());
             if ui.selectable_label(picked == 0, "None").clicked() {
                 self.paint = 0;
@@ -321,7 +321,7 @@ impl Spot {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Camouflage skill").on_hover_text(format!("The crew skill. Each level makes the tank's own camo {:.0}% better.", per_level * 100.0));
+            ui.label("Camouflage crew skill").on_hover_text(format!("The crew skill. Each level makes the tank's own concealment {:.0}% better.", per_level * 100.0));
             ui.add(egui::Slider::new(&mut self.skill, 0..=7));
         });
         ui.horizontal_wrapped(|ui| {
