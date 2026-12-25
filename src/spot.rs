@@ -13,6 +13,8 @@ use crate::icons::Icons;
 use crate::maps::{Canvas, Map};
 use crate::mods::Mods;
 
+// 50 m. through walls. through buildings. through the power of friendship.
+// at this range concealment is just a word you say to feel better.
 /// Closer than this, tanks always see each other.
 pub const ALWAYS: f64 = 50.0;
 
@@ -104,6 +106,7 @@ impl Default for Spot {
 const HIDDEN: Color32 = Color32::from_rgb(86, 214, 92);
 const STILL: Color32 = Color32::from_rgb(110, 180, 255);
 const FIRED_BUSH: Color32 = Color32::from_rgb(255, 190, 60);
+// the color of regret
 const FIRED: Color32 = Color32::from_rgb(240, 84, 72);
 
 /// (name, distance, color of its circle, explanation)
@@ -385,6 +388,8 @@ impl Spot {
     }
 }
 
+// your honor, my client was in a bush
+// (the bush was see-through, your honor)
 /// What an enemy at this distance sees.
 fn verdict(d: f64, l: &[Line; 5]) -> &'static str {
     let [hidden, still, _, bush, fired] = [l[0].1, l[1].1, l[2].1, l[3].1, l[4].1];

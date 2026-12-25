@@ -134,6 +134,7 @@ pub fn tilt_gun(plates: &mut [Plate], pivot: [f32; 3], up: f32) {
     }
 }
 
+// skrrrrt
 /// Turns the turret with its gun, or just the gun when `gun_only`, by `yaw`
 /// radians to the tank's left.
 pub fn turn_turret(plates: &mut [Plate], pivot: [f32; 3], yaw: f32, gun_only: bool) {
@@ -277,6 +278,8 @@ pub struct PlateHit {
 /// Effective thickness and ricochet for one plate at one impact angle.
 pub fn plate_hit(thickness: f32, angle: f32, s: &ShotShell) -> PlateHit {
     let three_cal = s.caliber > thickness * 3.0;
+    // 70 degrees: "that one bounced". 69 degrees: straight through my ammo rack.
+    // one degree decides who goes back to the garage.
     let ricochet = !three_cal && angle >= s.ricochet;
     let two_cal = thickness > 0.0 && s.caliber / thickness > 2.0;
     let norm = if two_cal { 1.4 * s.normalization * s.caliber / (2.0 * thickness) } else { s.normalization };
@@ -284,6 +287,8 @@ pub fn plate_hit(thickness: f32, angle: f32, s: &ShotShell) -> PlateHit {
     PlateHit { angle, effective, ricochet, three_cal, two_cal }
 }
 
+// 5%. FIVE. and yet it low rolls every time the guy has 12 hp left.
+// i have read the files. the files are clean. it's personal.
 pub const RANDOM: f32 = 0.05;
 
 /// Penetration chance (0..1) and HE splash (0 or 1) through a primary plate,
@@ -367,6 +372,7 @@ pub fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 pub fn scale(a: [f32; 3], k: f32) -> [f32; 3] {
     [a[0] * k, a[1] * k, a[2] * k]
 }
+// normalize: more than anyone ever did for me
 pub fn normalize(a: [f32; 3]) -> [f32; 3] {
     let l = dot(a, a).sqrt();
     if l > 1e-12 { scale(a, 1.0 / l) } else { [0.0, 1.0, 0.0] }

@@ -230,6 +230,8 @@ struct Band<'a> {
     pixels: &'a mut [Color32],
 }
 
+// a whole 3d renderer on the cpu, because i looked at the gpu and chose violence.
+// no shaders were harmed. several triangles were.
 pub fn render(
     plates: &[Plate],
     cam: &Camera,
@@ -532,6 +534,7 @@ pub fn to_beat(primary: &PlateHit, spaced: Option<&PlateHit>, past: Option<(f32,
     }
 }
 
+// purple = your shell is now a tourist
 pub const BOUNCE: [f32; 3] = [0.80, 0.20, 0.85];
 
 /// Heatmap color for armor / penetration: blue is far too thin, yellow is a

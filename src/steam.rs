@@ -6,6 +6,8 @@ use crate::data::looks_like_install;
 
 const GAME_DIR: &str = "World of Tanks Blitz";
 
+// looks for the game in every steam library you own.
+// it has seen your other games. it saw the hours. it says nothing.
 pub fn find_install() -> Option<PathBuf> {
     candidates().into_iter().find(|p| looks_like_install(p))
 }

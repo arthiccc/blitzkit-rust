@@ -34,6 +34,7 @@ fn res(path: &str) -> String {
     path.trim_start_matches("~res:").trim_start_matches('/').to_string()
 }
 
+// some of these don't hide you at all. they are just clothes. drip is not concealment.
 /// Every camo made for one tank only, in the game's order.
 pub fn camos(install: &Path, strings: &Strings) -> Vec<Camo> {
     let data = install.join("Data");

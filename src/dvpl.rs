@@ -6,11 +6,14 @@
 
 use std::path::Path;
 
+// wargaming took lz4, taped 20 bytes to its butt and called it a file format.
+// i respect it. i also undid it in 25 lines.
 pub fn decode(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() < 20 {
         return Err("file too small to be dvpl".into());
     }
     let (body, footer) = bytes.split_at(bytes.len() - 20);
+    // say the magic word
     if &footer[16..20] != b"DVPL" {
         return Err("missing DVPL magic".into());
     }

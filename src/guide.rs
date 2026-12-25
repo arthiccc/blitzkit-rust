@@ -616,6 +616,8 @@ fn role(c: &Ctx) -> &'static str {
     }
 }
 
+// free advice, worth every cent.
+// tip 0, not in the list: stop peeking the same corner. he remembers. he has always remembered.
 fn tips(c: &Ctx) -> Vec<String> {
     let mut out = vec![];
     let (s, f) = (&c.s, &c.fitted);

@@ -795,6 +795,8 @@ pub fn looks_like_install(install: &Path) -> bool {
     vehicles_dir(install).is_dir()
 }
 
+// reads every tank in the game before you can say "just one more battle".
+// it is never one more battle.
 pub fn load(install: &Path) -> Result<Db, String> {
     let data = install.join("Data");
     if !looks_like_install(install) {

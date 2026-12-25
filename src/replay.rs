@@ -83,6 +83,7 @@ pub struct Shot {
     pub to: Option<[f32; 2]>,
 }
 
+// evidence
 #[derive(Clone, Copy, Debug)]
 pub struct Kill {
     pub t: f32,
@@ -263,6 +264,7 @@ pub fn open(path: &Path) -> Result<Replay, String> {
     parse(&meta, &data, results.as_deref())
 }
 
+// a zip reader written by hand at an hour when no zip reader should be written
 /// One file out of a zip archive.
 fn unzip(zip: &[u8], name: &str) -> Option<Vec<u8>> {
     let e = directory(zip)?.into_iter().find(|e| e.name == name.as_bytes())?;
@@ -758,6 +760,7 @@ mod tests {
         assert!(n > 500 && ahead / n as f32 > 0.95);
     }
 
+    // feed it garbage. it eats the garbage. it says thank you. good parser.
     #[test]
     fn broken_files_dont_crash() {
         let Ok(install) = std::env::var("BLITZ_PATH") else { return };

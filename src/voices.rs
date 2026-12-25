@@ -97,6 +97,7 @@ const LANGUAGES: [(&str, &str); 21] = [
     ("vi", "Vietnamese"),
 ];
 
+// every crew here has been yelling the same six sentences for years. let them out.
 fn language(folder: &str) -> String {
     match LANGUAGES.iter().find(|l| l.0 == folder) {
         Some(l) => l.1.into(),

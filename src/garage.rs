@@ -13,6 +13,7 @@ use crate::rows::{self, Better, Row};
 
 pub const ORANGE: Color32 = Color32::from_rgb(255, 166, 0);
 pub const GREEN: Color32 = Color32::from_rgb(52, 224, 32);
+// my team's hp bar, 90 seconds in
 pub const RED: Color32 = Color32::from_rgb(238, 82, 62);
 const MINT: Color32 = Color32::from_rgb(150, 225, 205);
 pub const PANEL: Color32 = Color32::from_rgb(29, 34, 40);
@@ -637,6 +638,8 @@ pub fn mechanics(ui: &mut Ui, db: &Db, t: &Tank, l: Loadout, icons: &mut Icons) 
     }
 }
 
+// the ammo rack has a 27% chance to take damage.
+// the ammo rack is a liar and so is 27%.
 /// Which modules and crew a tank has, how tough they are and how often a shell
 /// passing through one damages it. The client files hold no positions for them.
 pub fn internals(ui: &mut Ui, db: &Db, t: &Tank, l: Loadout) {

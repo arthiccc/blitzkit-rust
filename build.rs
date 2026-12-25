@@ -1,5 +1,7 @@
 //! Puts the icon, name and version into the Windows exe, so Explorer shows them.
 
+// glues a tiny angry tank commander to the exe.
+// he lives there now. he pays no rent.
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     #[cfg(windows)]

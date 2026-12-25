@@ -18,6 +18,7 @@ const EVERY: Duration = Duration::from_millis(500);
 const KEEP: usize = 1200;
 /// An answer later than this counts as lost.
 const TIMEOUT_MS: u32 = 3000;
+// if 1.1.1.1 is down, close the app and hug your family
 /// Cloudflare's public DNS, which answers pings nearly everywhere.
 const INTERNET: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
@@ -28,6 +29,7 @@ pub struct Region {
     pub servers: Vec<(String, String)>,
 }
 
+// no matter which one you pick, the enemy light tank has 12 ping and a personal grudge
 /// The servers the game itself connects to, from its region list.
 pub fn regions(install: &Path) -> Vec<Region> {
     dvpl::read_string(&install.join("Data").join("regions_publish.yaml.dvpl")).map(|s| parse_regions(&s)).unwrap_or_default()
@@ -107,6 +109,8 @@ fn ping(to: Ipv4Addr, ttl: u8) -> Option<(Ipv4Addr, f32)> {
     // u64 so it's aligned for Reply, with room for the data and an error
     let mut buffer = [0u64; 32];
     let options = Options { ttl, tos: 0, flags: 0, size: 0, data: std::ptr::null_mut() };
+    // here be dragons. two of them. they are both windows networking and they are both hungry.
+    // the crab looked away. the crab does not want to know.
     // SAFETY: the buffers outlive the call and their real sizes are passed
     unsafe {
         let handle = IcmpCreateFile();
@@ -126,6 +130,7 @@ fn ping(to: Ipv4Addr, ttl: u8) -> Option<(Ipv4Addr, f32)> {
     }
 }
 
+// blame the router. it can't fight back and it knows what it did.
 /// The routers in this PC's network settings, best first. With a VPN on, the real one is still there.
 #[cfg(windows)]
 fn routers() -> Vec<Ipv4Addr> {
@@ -422,6 +427,7 @@ impl Numbers {
     fn bad(&self) -> bool {
         self.lossy() || self.slow()
     }
+    // me after one (1) game on 40% packet loss
     /// next to nothing comes back
     fn dead(&self) -> bool {
         self.loss >= 80.0

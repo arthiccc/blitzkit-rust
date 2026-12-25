@@ -10,6 +10,8 @@ use crate::data::{Class, Strings, Tank, child, child_text, elems, nums, text};
 use crate::dvpl;
 use crate::mechanics::Mechanic;
 
+// every bonus in the game, in one struct, screaming.
+// yes, the chocolate makes the tank shoot faster. no, i will not be taking questions.
 /// Multipliers and additions applied on top of the base stats.
 #[derive(Clone, Debug)]
 pub struct Mods {
@@ -598,6 +600,7 @@ fn parse_filter(f: Node) -> Filter {
     Filter { include, include_nations, exclude, exclude_nations }
 }
 
+// light, medium, heavy, and camping
 /// Class names in the display numbers, in the order of `Class::ALL`.
 const CLASSES: [&str; 4] = ["Light", "Medium", "Heavy", "AT_SPG"];
 
