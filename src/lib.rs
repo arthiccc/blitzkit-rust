@@ -202,6 +202,8 @@ struct ArmorView {
     /// its camo, as a place in `Db::camos`
     camo: Option<usize>,
     look: Look,
+    /// three Gun Marks on the barrel
+    marks: bool,
 }
 
 /// The textured tank in the armor view.
@@ -209,6 +211,8 @@ struct ArmorView {
 struct Look {
     /// (tank, whether its model is in this install)
     there: Option<(usize, bool)>,
+    /// (model key, whether that gun can have Gun Marks)
+    marked: Option<(String, bool)>,
     /// tank, turret, gun and camo the model is for
     key: String,
     loading: Option<Receiver<Result<skins::Model, String>>>,
@@ -283,6 +287,7 @@ impl App {
                 drawn: String::new(),
                 plates: vec![],
                 textured: false,
+                marks: false,
                 camo: None,
                 look: Look::default(),
             },
@@ -359,6 +364,7 @@ impl App {
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("textured") {
                             self.tab = Tab::Armor;
                             self.armor.textured = true;
+                            self.armor.marks = std::env::var("BLITZKIT_DEMO_MARKS").is_ok();
                         }
                         // replays:<map>:<seconds> or maps:<map>
                         if let Ok(v) = std::env::var("BLITZKIT_DEMO_TAB") {
@@ -1137,6 +1143,17 @@ impl App {
         let id = format!("{}:{}", t.nation, t.key);
         let camos: Vec<usize> = if there { (0..db.camos.len()).filter(|&c| db.camos[c].tank == id).collect() } else { vec![] };
 
+        // low tiers have none
+        let gun_key = format!("{i}:{}:{}:{:?}", self.loadout.turret, self.loadout.gun, av.camo);
+        let can_mark = match &av.look.marked {
+            Some((k, yes)) if *k == gun_key => *yes,
+            _ => {
+                let yes = there && skins::has_marks(&install, t, self.loadout, av.camo.and_then(|c| db.camos.get(c)));
+                av.look.marked = Some((gun_key, yes));
+                yes
+            }
+        };
+
         #[cfg(debug_assertions)]
         if let (true, Ok(n)) = (av.cam_for != Some(i), std::env::var("BLITZKIT_DEMO_CAMO")) {
             av.camo = n.parse::<usize>().ok().and_then(|n| camos.get(n).copied());
@@ -1214,6 +1231,10 @@ impl App {
                     av.mode = mode;
                     av.textured = false;
                 }
+            }
+            if textured && can_mark {
+                ui.separator();
+                ui.toggle_value(&mut av.marks, "3 Gun Marks").on_hover_text("What you get for being in the top 5% of players on this tank. Same art and same spot on the barrel as in the game.");
             }
             if !textured {
                 ui.separator();
@@ -1503,7 +1524,7 @@ impl App {
         if textured {
             let (gun, turret) = (self.loadout.gun, self.loadout.turret);
             let camo = av.camo.and_then(|c| db.camos.get(c));
-            av.look.show(ui, rect, ppp, moving, av.cam.as_ref().unwrap(), &install, t, self.loadout, camo, (gun_up.to_degrees(), turn), &format!("{i}:{turret}:{gun}:{:?}", av.camo));
+            av.look.show(ui, rect, ppp, moving, av.cam.as_ref().unwrap(), &install, t, self.loadout, camo, av.marks, (gun_up.to_degrees(), turn), &format!("{i}:{turret}:{gun}:{:?}:{}", av.camo, av.marks));
             let p = ui.painter().with_clip_rect(rect);
             let name = camo.map(|c| &c.tank_name).filter(|n| !n.is_empty()).unwrap_or(&t.name);
             p.text(rect.min + egui::vec2(12.0, 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(26.0), Color32::WHITE);
@@ -1665,6 +1686,7 @@ impl Look {
         t: &data::Tank,
         l: Loadout,
         camo: Option<&skins::Camo>,
+        marks: bool,
         aim: (f32, f32),
         key: &str,
     ) {
@@ -1673,7 +1695,7 @@ impl Look {
             let (tx, rx) = channel();
             let (install, t, camo, ctx) = (install.to_path_buf(), t.clone(), camo.cloned(), ui.ctx().clone());
             std::thread::spawn(move || {
-                let _ = tx.send(skins::load(&install, &t, l, camo.as_ref()));
+                let _ = tx.send(skins::load(&install, &t, l, camo.as_ref(), marks));
                 ctx.request_repaint();
             });
             self.loading = Some(rx);

@@ -1,4 +1,4 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.5/blitzkit-rust.exe)
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.6/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
 
@@ -10,9 +10,16 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
 
-![the new logo drawing itself](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/icon.gif)
+![turning on 3 gun marks on the IS-7 and E 100, with and without a camo](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/gunmarks.gif)
 
-## new in 0.2.5
+## new in 0.2.6
+
+**[ armor ]**
+- see any tank w/ **3 Gun Marks** before u grind for them. armor tab, **Textured**, then **3 Gun Marks**
+- the game's own art and spot on the barrel: stars, stripes, axes. legendary camos move them, just like in game
+- low tier tanks don't have the button, the game has no marks for them
+
+## from 0.2.5
 
 **[ app ]**
 - new logo: a tank commander, sketch style

@@ -28,6 +28,8 @@ pub struct Camo {
     pub preset: Option<String>,
     /// (attachment point, model path under `Data`)
     pub items: Vec<(String, String)>,
+    /// where its Gun Marks go, for guns that wear them differently with it on
+    pub marks: HashMap<String, Mark>,
 }
 
 fn res(path: &str) -> String {
@@ -61,6 +63,7 @@ pub fn camos(install: &Path, strings: &Strings) -> Vec<Camo> {
         if preset.is_none() && parts.is_empty() {
             continue;
         }
+        let marks = look.tank_marks.get(&tank.replace(':', "/")).unwrap_or(&look.marks).clone();
         let find = |k: &str| strings.find(k).or_else(|| strings.find(k.trim_start_matches('#')));
         let plain = |n: String| n.replace("%(camo_num)", "").trim().to_string();
         let tank_name = [&look.short, &look.long].into_iter().find_map(|k| find(k)).map(plain).unwrap_or_default();
@@ -73,7 +76,7 @@ pub fn camos(install: &Path, strings: &Strings) -> Vec<Camo> {
         if out.iter().any(|o| o.tank == tank && o.name == name && o.preset == preset) {
             continue;
         }
-        out.push(Camo { tank, name, tank_name, icon: res(text("icon")).trim_end_matches(".txt").to_string(), preset, items: parts });
+        out.push(Camo { tank, name, tank_name, icon: res(text("icon")).trim_end_matches(".txt").to_string(), preset, items: parts, marks });
     }
     out
 }
@@ -87,6 +90,10 @@ struct Look {
     presets: HashMap<String, String>,
     /// (attachment point, item name)
     items: Vec<(String, String)>,
+    /// gun -> its Gun Marks
+    marks: HashMap<String, Mark>,
+    /// the same, for one tank only
+    tank_marks: HashMap<String, HashMap<String, Mark>>,
 }
 
 /// `camouflages.yaml`: four spaces per level, one `key: value` per line.
@@ -113,6 +120,10 @@ fn parse_looks(src: &str) -> HashMap<String, Look> {
             ["customEntities", at, "item"] => look.items.push((at.into(), value.into())),
             ["override", nation, "override", tank, "preset"] => {
                 look.presets.insert(format!("{nation}/{tank}"), value.into());
+            }
+            ["gunMarksOverride", gun, key] => look.marks.entry(gun.into()).or_default().set(key, value),
+            ["override", nation, "override", tank, "gunMarksOverride", gun, key] => {
+                look.tank_marks.entry(format!("{nation}/{tank}")).or_default().entry(gun.into()).or_default().set(key, value);
             }
             _ => {}
         }
@@ -169,11 +180,15 @@ pub struct Model {
     pub missing: Vec<String>,
 }
 
+/// The tank's file about its looks.
+fn parameters(install: &Path, t: &Tank) -> Result<String, String> {
+    dvpl::read_string(&install.join("Data").join("3d").join("Tanks").join("Parameters").join(&t.nation).join(format!("{}.yaml.dvpl", t.key)))
+}
+
 /// Where the tank's drawn model is, without the extension.
 pub fn model_path(install: &Path, t: &Tank) -> Result<PathBuf, String> {
     let root = install.join("Data").join("3d");
-    let info = root.join("Tanks").join("Parameters").join(&t.nation).join(format!("{}.yaml.dvpl", t.key));
-    let info = dvpl::read_string(&info)?;
+    let info = parameters(install, t)?;
     let line = info.lines().find_map(|l| l.trim().strip_prefix("blitzModelPath:")).ok_or("no model path")?;
     let path = line.trim().trim_matches('"').trim_end_matches(".sc2");
     Ok(path.split('/').fold(root, |p, part| p.join(part)))
@@ -190,7 +205,8 @@ pub fn available(install: &Path, t: &Tank) -> bool {
     model_path(install, t).is_ok_and(|p| with(&p, ".sc2.dvpl").is_file())
 }
 
-pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>) -> Result<Model, String> {
+/// `marks` puts three Gun Marks on the barrel.
+pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>, marks: bool) -> Result<Model, String> {
     let (turret, gun) = t.turrets.get(l.turret).and_then(|x| Some((x, x.guns.get(l.gun)?))).ok_or("no such gun")?;
     let (turret, gun) = (format!("turret_{:02}", turret.model_id), format!("gun_{:02}", gun.model_id));
     let mask = format!("{gun}_mask");
@@ -207,6 +223,8 @@ pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>) -> Result
     let mut b = Builder { model: Model { tris: vec![], materials: vec![], textures: vec![], missing: vec![] }, paths: vec![], wanted: vec![] };
     b.scene(&model_path(install, t)?, preset, items, None, Chain::default(), &which)?;
 
+    let own = b.model.tris.len();
+
     // the extra models, on their points
     let hung = std::mem::take(&mut b.wanted);
     for (path, part, place) in hung {
@@ -221,6 +239,10 @@ pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>) -> Result
     }
     if b.model.tris.is_empty() {
         return Err("the model has nothing to draw".into());
+    }
+
+    if marks && let Some((mark, art)) = mark(install, t, &gun, camo) {
+        b.marks(install, &mark, &art, own)?;
     }
 
     // big pictures, so two at a time
@@ -316,6 +338,85 @@ struct Scene<'a> {
 }
 
 impl Builder {
+    /// Three Gun Marks on the barrel. The first `own` triangles are the tank's, the rest hang on it.
+    fn marks(&mut self, install: &Path, m: &Mark, art: &Art, own: usize) -> Result<(), String> {
+        // their model is one flat triangle; only its material is of use
+        let path = art.scene.trim_end_matches(".sc2").split('/').fold(install.join("Data"), |p, x| p.join(x));
+        let file = with(&path, ".sc2.dvpl");
+        let sc2 = dava::read_sc2(&dvpl::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)?;
+        let Some(&material) = self.materials(&sc2, path.parent().unwrap_or(&path), None).values().next() else { return Ok(()) };
+
+        let solid = |t: &&Tri| !self.model.materials[t.material as usize].blend;
+        let of = |part: Part| self.model.tris[..own].iter().filter(solid).filter(move |t| t.part == part);
+        // the tank faces -Z
+        let ahead = |list: &mut dyn Iterator<Item = &Tri>| {
+            list.flat_map(|t| t.c).map(|c| -c.at[2]).fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)))
+        };
+        let (rear, tip) = ahead(&mut of(Part::Barrel));
+        let (_, mantlet) = ahead(&mut of(Part::Gun));
+        let rear = if m.ignore_mask { rear } else { rear.max(mantlet) };
+        if rear >= tip {
+            return Ok(());
+        }
+        // `position` is where the first one starts, as a share of the barrel you can see.
+        // It isn't written down anywhere, but read this way the KV-2, SU-100, T-54 and
+        // M103 all start 0.2 m out, which is the padding in GunMarks.yaml.
+        let first = rear + m.position * (tip - rear);
+
+        let barrel: Vec<Tri> = of(Part::Barrel).copied().collect();
+        let hung = self.model.tris[own..].iter().filter(solid).filter(|t| t.part == Part::Barrel && !m.ignore_attachments);
+        let skin: Vec<Tri> = barrel.iter().copied().chain(hung.copied()).collect();
+        // steps along a mark and around the barrel
+        const LONG: usize = 8;
+        const ROUND: usize = 180;
+        for k in 0..3 {
+            let from = first + k as f32 * (m.width + m.gap);
+            let rings: Vec<([f32; 2], Vec<[f32; 2]>, f32)> = (0..=LONG)
+                .map(|i| {
+                    let z = -(from + m.width * i as f32 / LONG as f32);
+                    let (middle, _) = around(&cut(&barrel, z));
+                    (middle, cut(&skin, z), z)
+                })
+                .collect();
+            let radius = rings.iter().map(|(_, c, _)| around(c).1).fold(0.0, f32::max);
+            if radius <= 0.0 {
+                continue;
+            }
+            // (first angle, how far round, u the other way)
+            let half = (m.width / 2.0 / radius).min(1.0);
+            let left = std::f32::consts::PI;
+            let sides: &[(f32, f32, bool)] = match art.sides {
+                Sides::Closed => &[(0.0, 2.0 * left, false)],
+                Sides::Mirrored => &[(half, -2.0 * half, false), (left - half, 2.0 * half, false)],
+                Sides::Readable => &[(half, -2.0 * half, false), (left - half, 2.0 * half, true)],
+                Sides::Right => &[(half, -2.0 * half, false)],
+            };
+            for &(start, turn, flip) in sides {
+                let steps = ((turn.abs() / (2.0 * left) * ROUND as f32).ceil() as usize).max(2);
+                let tall = if art.sides == Sides::Closed { (2.0 * left * radius / m.width).round().max(1.0) } else { 1.0 };
+                let corner = |i: usize, j: usize| {
+                    let (middle, cut, z) = &rings[i];
+                    let (s, c) = (start + turn * j as f32 / steps as f32).sin_cos();
+                    let r = reach(cut, *middle, [c, s])? + m.lift;
+                    let u = i as f32 / LONG as f32;
+                    let uv = [if flip { 1.0 - u } else { u }, j as f32 / steps as f32 * tall];
+                    Some(Corner { at: [middle[0] + c * r, middle[1] + s * r, *z], normal: [c, s, 0.0], uv: std::array::from_fn(|k| art.at[k] + art.size[k] * uv[k]) })
+                };
+                let grid: Vec<Option<Corner>> = (0..=LONG).flat_map(|i| (0..=steps).map(move |j| (i, j))).map(|(i, j)| corner(i, j)).collect();
+                for i in 0..LONG {
+                    for j in 0..steps {
+                        let at = |a: usize, b: usize| grid[a * (steps + 1) + b];
+                        if let (Some(a), Some(b), Some(c), Some(d)) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) {
+                            self.model.tris.push(Tri { c: [a, b, c], part: Part::Barrel, material });
+                            self.model.tris.push(Tri { c: [a, c, d], part: Part::Barrel, material });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn scene(
         &mut self,
@@ -470,6 +571,183 @@ impl Builder {
         }
         out
     }
+}
+
+// ---------------------------------------------------------------- Gun Marks
+
+/// Where one gun wears its Gun Marks, in metres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    on: bool,
+    art: String,
+    /// the first one's start, from the mantlet (0) to the muzzle (1)
+    position: f32,
+    width: f32,
+    gap: f32,
+    /// how far off the barrel, so it doesn't sink in
+    lift: f32,
+    ignore_mask: bool,
+    ignore_attachments: bool,
+}
+
+impl Default for Mark {
+    fn default() -> Self {
+        Mark { on: false, art: String::new(), position: 0.0, width: 0.0, gap: 0.0, lift: 0.001, ignore_mask: false, ignore_attachments: false }
+    }
+}
+
+impl Mark {
+    fn set(&mut self, key: &str, value: &str) {
+        let n = value.parse().unwrap_or(0.0);
+        match key {
+            "isEnabled" => self.on = value == "true",
+            "gunMark" => self.art = value.into(),
+            "position" => self.position = n,
+            "markWidth" => self.width = n,
+            "gapWidth" => self.gap = n,
+            "extensionAmount" => self.lift = n,
+            "ignoreMask" => self.ignore_mask = value == "true",
+            "ignoreAllAttachments" => self.ignore_attachments = value == "true",
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sides {
+    /// a ring
+    Closed,
+    /// left and right, both facing the muzzle
+    Mirrored,
+    /// left and right, both the right way to read
+    Readable,
+    Right,
+}
+
+/// One kind of mark: a star, a stripe, a duck.
+#[derive(Debug, PartialEq)]
+struct Art {
+    scene: String,
+    sides: Sides,
+    /// its place in the picture
+    at: [f32; 2],
+    size: [f32; 2],
+}
+
+/// `GunMarks.yaml`, for one kind of mark.
+fn parse_art(src: &str, name: &str) -> Option<Art> {
+    let mut a = Art { scene: String::new(), sides: Sides::Mirrored, at: [0.0; 2], size: [1.0; 2] };
+    let (mut inside, mut list, mut k) = (false, "", 0);
+    for line in src.lines() {
+        let depth = (line.len() - line.trim_start().len()) / 4;
+        let line = line.trim();
+        if let Some(n) = line.strip_prefix("- ") {
+            let to = match list {
+                "UvOffset" => &mut a.at,
+                "UvScale" => &mut a.size,
+                _ => continue,
+            };
+            if let (true, Some(v)) = (inside, to.get_mut(k)) {
+                *v = n.trim().parse().ok()?;
+            }
+            k += 1;
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let (key, value) = (key.trim_matches('"'), value.trim().trim_matches('"'));
+        if depth <= 1 {
+            inside = depth == 1 && key == name;
+        }
+        (list, k) = (key, 0);
+        match key {
+            "ScenePath" if inside => a.scene = res(value),
+            "Type" if inside => {
+                a.sides = match value {
+                    "Closed" => Sides::Closed,
+                    "TwoSidedNonMirrored" => Sides::Readable,
+                    "Right" => Sides::Right,
+                    _ => Sides::Mirrored,
+                }
+            }
+            _ => {}
+        }
+    }
+    (!a.scene.is_empty()).then_some(a)
+}
+
+/// The `gunMarks` part of a tank's file.
+fn parse_marks(src: &str) -> HashMap<String, Mark> {
+    let mut out: HashMap<String, Mark> = HashMap::new();
+    let mut gun = "";
+    for line in src.lines().skip_while(|l| l.trim_end() != "gunMarks:").skip(1).take_while(|l| l.starts_with(' ')) {
+        let Some((key, value)) = line.trim().split_once(':') else { continue };
+        match value.trim().trim_matches('"') {
+            "" => gun = key,
+            v => out.entry(gun.to_string()).or_default().set(key, v),
+        }
+    }
+    out
+}
+
+fn mark(install: &Path, t: &Tank, gun: &str, camo: Option<&Camo>) -> Option<(Mark, Art)> {
+    let m = camo.and_then(|c| c.marks.get(gun).cloned()).or_else(|| parse_marks(&parameters(install, t).ok()?).remove(gun)).filter(|m| m.on && m.width > 0.0)?;
+    let list = dvpl::read_string(&install.join("Data").join("3d").join("Tanks").join("GunMarks").join("GunMarks.yaml.dvpl")).ok()?;
+    let art = parse_art(&list, &m.art)?;
+    Some((m, art))
+}
+
+/// Whether the game puts Gun Marks on this gun.
+pub fn has_marks(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>) -> bool {
+    let gun = t.turrets.get(l.turret).and_then(|x| x.guns.get(l.gun));
+    gun.is_some_and(|g| mark(install, t, &format!("gun_{:02}", g.model_id), camo).is_some())
+}
+
+/// The barrel's outline where it crosses `z`: pairs of points.
+fn cut(tris: &[Tri], z: f32) -> Vec<[f32; 2]> {
+    let mut out = vec![];
+    for t in tris {
+        let mut hits = (0..3).filter_map(|k| {
+            let (a, b) = (t.c[k].at, t.c[(k + 1) % 3].at);
+            ((a[2] < z) != (b[2] < z)).then(|| {
+                let s = (z - a[2]) / (b[2] - a[2]);
+                [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]
+            })
+        });
+        if let (Some(a), Some(b)) = (hits.next(), hits.next()) {
+            out.extend([a, b]);
+        }
+    }
+    out
+}
+
+/// The middle of an outline and half its width.
+fn around(cut: &[[f32; 2]]) -> ([f32; 2], f32) {
+    if cut.is_empty() {
+        return ([0.0; 2], 0.0);
+    }
+    let range = |k: usize| cut.iter().map(|p| p[k]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let ((l, r), (d, u)) = (range(0), range(1));
+    ([(l + r) / 2.0, (d + u) / 2.0], (r - l) / 2.0)
+}
+
+/// How far the outline reaches from `from` in one direction.
+fn reach(cut: &[[f32; 2]], from: [f32; 2], dir: [f32; 2]) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for s in cut.chunks_exact(2) {
+        let (a, b) = ([s[0][0] - from[0], s[0][1] - from[1]], [s[1][0] - from[0], s[1][1] - from[1]]);
+        // how far each end is to the side of the ray, and along it
+        let side = |p: [f32; 2]| dir[0] * p[1] - dir[1] * p[0];
+        let along = |p: [f32; 2]| dir[0] * p[0] + dir[1] * p[1];
+        let (sa, sb) = (side(a), side(b));
+        if (sa <= 0.0) == (sb <= 0.0) {
+            continue;
+        }
+        let r = along(a) + (along(b) - along(a)) * sa / (sa - sb);
+        if r > 0.0 && best.is_none_or(|x| r > x) {
+            best = Some(r);
+        }
+    }
+    best
 }
 
 fn exists(tex: &Path) -> bool {
@@ -826,6 +1104,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gun_marks() {
+        let m = parse_marks("a:\n    gun_01:\n        position: 9\ngunMarks:\n    gun_01:\n        gapWidth: 0.1\n        gunMark: \"StarUSSR01\"\n        isEnabled: true\n        markWidth: 0.2\n        position: 0.06\nb:\n    gun_01:\n        position: 8\n");
+        assert_eq!(m["gun_01"], Mark { on: true, art: "StarUSSR01".into(), position: 0.06, width: 0.2, gap: 0.1, ..Default::default() });
+        let list = "GunMarks:\n    \"A\":\n        ScenePath: \"~res:/3d/a.sc2\"\n        Type: \"TwoSided\"\n        UvOffset:\n            - 0.5\n            - 0.25\n        UvScale:\n            - 0.25\n            - 0.25\n    \"B\":\n        ScenePath: \"~res:/3d/b.sc2\"\n        Type: \"Closed\"\n";
+        assert_eq!(parse_art(list, "A"), Some(Art { scene: "3d/a.sc2".into(), sides: Sides::Mirrored, at: [0.5, 0.25], size: [0.25; 2] }));
+        assert_eq!(parse_art(list, "B"), Some(Art { scene: "3d/b.sc2".into(), sides: Sides::Closed, at: [0.0; 2], size: [1.0; 2] }));
+        // a 2 x 2 square around (1, 1)
+        let square = [[0.0, 0.0], [2.0, 0.0], [2.0, 0.0], [2.0, 2.0], [2.0, 2.0], [0.0, 2.0], [0.0, 2.0], [0.0, 0.0]];
+        assert_eq!(around(&square), ([1.0, 1.0], 1.0));
+        assert_eq!(reach(&square, [1.0, 1.0], [1.0, 0.0]), Some(1.0));
+    }
+
+    /// Every gun in the install that has them gets three, on the barrel.
+    #[test]
+    fn gun_marks_fit() {
+        let Ok(install) = std::env::var("BLITZ_PATH") else { return };
+        let install = Path::new(&install);
+        let db = crate::data::load(install).unwrap();
+        for t in db.tanks.iter().filter(|t| available(install, t)) {
+            let l = t.top_loadout();
+            let id = format!("{}:{}", t.nation, t.key);
+            for camo in std::iter::once(None).chain(db.camos.iter().filter(|c| c.tank == id).map(Some)) {
+                if !has_marks(install, t, l, camo) {
+                    continue;
+                }
+                let name = format!("{} {}", t.name, camo.map_or("stock", |c| &c.name));
+                let (plain, with) = (load(install, t, l, camo, false).unwrap(), load(install, t, l, camo, true).unwrap());
+                let marks = &with.tris[plain.tris.len()..];
+                assert!(!marks.is_empty(), "{name}: none drawn");
+                let tip = |list: &[Tri]| list.iter().filter(|t| t.part == Part::Barrel).flat_map(|t| t.c).map(|c| -c.at[2]).fold(f32::MIN, f32::max);
+                assert!(tip(marks) < tip(&plain.tris), "{name}: past the muzzle");
+                println!("{name}: {} triangles, {:.2} m from the muzzle", marks.len(), tip(&plain.tris) - tip(marks));
+            }
+        }
+    }
+
+    #[test]
     fn looks_and_items() {
         let l = parse_looks(
             "a:\n    customEntities:\n        Slot_1:\n            item: \"thing\"\n    preset: \"Skin\"\n    shortUserString: \"#x:y\"\nb:\n    override:\n        usa:\n            override:\n                T32:\n                    preset: \"P\"\n",
@@ -854,7 +1169,7 @@ mod tests {
             let id = format!("{}:{}", t.nation, t.key);
             for camo in std::iter::once(None).chain(db.camos.iter().filter(|c| c.tank == id).map(Some)) {
                 let what = camo.map_or("stock".to_string(), |c| format!("{} / {} / {} parts", c.name, c.tank_name, c.items.len()));
-                match load(install, t, t.top_loadout(), camo) {
+                match load(install, t, t.top_loadout(), camo, false) {
                     Ok(m) => println!("{id} {what}: {} triangles, {} materials, {} textures, missing {:?}", m.tris.len(), m.materials.len(), m.textures.len(), m.missing.iter().map(|m| m.rsplit('/').next().unwrap()).collect::<Vec<_>>()),
                     Err(e) => println!("{id} {what}: ERROR {e}"),
                 }

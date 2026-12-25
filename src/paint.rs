@@ -237,7 +237,7 @@ mod tests {
             let id = format!("{}:{}", t.nation, t.key);
             for (n, camo) in std::iter::once(None).chain(db.camos.iter().filter(|c| c.tank == id).map(Some)).enumerate() {
                 let a = std::time::Instant::now();
-                let m = crate::skins::load(install, t, t.top_loadout(), camo).unwrap();
+                let m = crate::skins::load(install, t, t.top_loadout(), camo, std::env::var("MARKS").is_ok()).unwrap();
                 let load = a.elapsed().as_secs_f64() * 1e3;
                 let cam = Camera { yaw: 215f32.to_radians(), pitch: 0.3, dist: 14.0, target: [0.0, 1.2, 0.0], fov: 0.6 };
                 let a = std::time::Instant::now();

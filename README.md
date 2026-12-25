@@ -95,6 +95,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 **textured view + legendary camos** (armor tab, **Textured**)
 - the tank w/ its real paint, turn it, zoom it, hull down etc
 - round buttons on the right = its legendary camos, w/ their extra parts and the name it gets in battle
+- **3 Gun Marks**: what the barrel looks like once u get there. game's own art, right spot for every gun and camo
 - no moving parts or light effects, and number plates are left off
 
 **ping**
