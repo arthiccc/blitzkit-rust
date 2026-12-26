@@ -1,24 +1,11 @@
+<a href="https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe"><img align="right" src="docs/download.png" width="310" alt="blitzkit-rust.exe, for windows 10 or 11, 64-bit (x64), 17 MB"></a>
+<img src="assets/icon.png" width="96" alt="">
+
 # blitzkit-rust
 
-### [download for windows (x64)](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe)
-
-| file | [`blitzkit-rust.exe`](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe), about 17 MB |
-|---|---|
-| **runs on** | windows 10 or 11, 64-bit (x64) |
-| **needs** | world of tanks blitz from **steam** |
-| **install** | none, it's one file. put it anywhere |
-| **built by** | github, straight from [this code](https://github.com/arthiccc/blitzkit-rust). see the [build log](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml) |
-| **checksum** | github shows the sha256 next to the exe, under assets on the [release page](https://github.com/arthiccc/blitzkit-rust/releases/latest) |
-
-[what's new](https://github.com/arthiccc/blitzkit-rust/releases/latest)
+no installer, just the exe. needs the **steam** version of wotb on the same pc. sha256 and what's new are on the [latest release](https://github.com/arthiccc/blitzkit-rust/releases/latest), and it's built by github actions from the code here.
 
 [![build](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml/badge.svg)](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml)
-![windows only](https://img.shields.io/badge/windows-only-0078D4)
-![repo size](https://img.shields.io/github/repo-size/arthiccc/blitzkit-rust)
-![code size](https://img.shields.io/github/languages/code-size/arthiccc/blitzkit-rust)
-![top language](https://img.shields.io/github/languages/top/arthiccc/blitzkit-rust)
-![license](https://img.shields.io/github/license/arthiccc/blitzkit-rust)
-![last commit](https://img.shields.io/github/last-commit/arthiccc/blitzkit-rust)
 
 **every wotb tank stat. offline. one exe.**
 
@@ -154,9 +141,17 @@ that's why it feels random: same barrel, but over a thick plate it saves u and o
 
 the barrel shape comes from the tank's model, the one named piece w/o mantlet + decorations. the game keeps its own box around each gun, and on all 10 tanks checked it ends where that piece ends (3 cm off at worst). the server has the final say on hits, and the files also let shells bounce off barrels, which the app doesn't count.
 
-## get it
+## run it
 
-[download `blitzkit-rust.exe`](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe) (or get the newest one from the latest `build` run in actions). point it at the folder w/ `wotblitz.exe`. steam installs get found automatically.
+**1.** [download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe) and put it anywhere
+
+**2.** open it. windows may say it "protected your pc" cuz the exe isn't signed: click **more info**, then **run anyway**
+
+**3.** pick a tank
+
+what changed in each version is on the [releases page](https://github.com/arthiccc/blitzkit-rust/releases). want the newest build before it's released? sign in to github, open the latest green run in [actions](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml), and grab `blitzkit-rust-windows` at the bottom.
+
+if it doesn't find the game by itself, paste the folder's path. it's the one w/ `wotblitz.exe` inside.
 
 only tested w/ the **steam** version of the game. the microsoft store version isn't supported and won't be.
 

@@ -1,22 +1,24 @@
-## [download for windows (x64)](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe)
+every wotb tank stat, offline. reads ur own game files. free, open source, no account.
 
-every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
-
-| file | [`blitzkit-rust.exe`](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe), about 17 MB |
+| | |
 |---|---|
-| **runs on** | windows 10 or 11, 64-bit (x64) |
-| **needs** | world of tanks blitz from **steam** |
-| **install** | none, it's one file. put it anywhere |
-| **built by** | github, straight from [this code](https://github.com/arthiccc/blitzkit-rust). see the [build log](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml) |
-| **checksum** | github shows the sha256 next to the exe, under assets at the bottom of this page |
+| **file** | [blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe) |
+| **runs on** | windows 10 or 11, 64-bit (x64). no arm, 32-bit, mac, linux or phone build |
+| **size** | @SIZE@ |
+| **type** | the app itself, not an installer or a zip |
+| **signed** | no, so windows will warn u (see below) |
+| **built by** | [github actions](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml), from [this code](https://github.com/arthiccc/blitzkit-rust/tree/0.2.7) |
+| **sha256** | `@SHA256@` |
 
-**1.** download the exe
+to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should give the same sha256.
+
+**1.** download the exe, put it anywhere
 **2.** open it. it finds ur steam blitz folder by itself
 **3.** pick a tank
 
 > **windows says "windows protected your pc"?** that's cuz the exe isn't signed (certificates cost money). click **more info**, then **run anyway**. rather not? the code is all here, build it urself w/ `cargo build --release`
 
-doesn't work w/ the microsoft store version, phones or mac.
+**needs:** world of tanks blitz from **steam**, on the same pc. the microsoft store version doesn't work. if windows says `VCRUNTIME140.dll` is missing, install microsoft's [visual c++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). it never writes to the game folder.
 
 ![switching shells on the IS-7 and watching penetration at 50, 100, 200 and 300 m change](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/pen.gif)
 
