@@ -20,7 +20,25 @@ permissions:
   contents: write
 
 jobs:
+  # A new release has no exe until the build below is done. Until then "latest" stays on
+  # the newest release that has one, so the download button never leads to a 404.
+  keep-latest:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          has_exe='[.[] | select(.draft == false and .prerelease == false and any(.assets[]; .name == "blitzkit-rust.exe"))]'
+          old=$(gh api "repos/$GH_REPO/releases?per_page=30" --jq "$has_exe | sort_by(.published_at) | last | .tag_name // empty")
+          echo "newest with an exe: $old"
+          if [ -n "$old" ]; then gh release edit "$old" --latest; fi
+
   windows:
+    needs: keep-latest
+    # it is skipped when there is no tag, and a hiccup there shouldn't stop a release
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,3 +71,9 @@ jobs:
           target_commitish: ${{ inputs.draft && github.sha || '' }}
           # a new tag or draft gets RELEASE.md as its page, attaching to an old release leaves its text alone
           body_path: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.draft) && 'RELEASE.md' || '' }}
+      - name: Now it is the latest
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --latest -R "$GITHUB_REPOSITORY"
