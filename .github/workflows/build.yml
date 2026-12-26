@@ -70,6 +70,25 @@ jobs:
           sed "s/@SIZE@/$size/; s/@SHA256@/$sha/" RELEASE.md > notes.md
           grep -E "size|sha256" notes.md
           if grep -qE "@SIZE@|@SHA256@" notes.md; then exit 1; fi
+      # A new version in Cargo.toml becomes a release, once RELEASE.md is about it. The page
+      # only goes public with the exe on it. A version that is already out is left alone.
+      - name: Release a new version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if gh api "repos/$GH_REPO/git/ref/tags/$v" >/dev/null 2>&1; then
+            echo "$v is already out"
+            exit 0
+          fi
+          if ! grep -qx "## new in $v" <(tr -d '\r' < RELEASE.md) || ! grep -q "releases/download/$v/" RELEASE.md; then
+            echo "RELEASE.md isn't about $v yet"
+            exit 0
+          fi
+          gh release create "$v" target/release/blitzkit-rust.exe --title "$v" --notes-file notes.md --target "$GITHUB_SHA" --latest
       - name: Attach exe to release
         if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
