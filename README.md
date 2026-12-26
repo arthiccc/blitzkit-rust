@@ -54,7 +54,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - **best setup** for every tank: full equipment/provisions/consumables, 3 goals (all-round, damage, survival), one click or auto. every pick says why
 - short guide per tank: how to trade, hull-down or not, best hull angle, which shell when
 - setup + all stats fit on a 1080p screen, no scrolling
-- dpm, alpha, pen (+ @500m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
+- dpm, alpha, pen (+ @50/100/200/300m), reload, clip/autoreloader (time per shell), aim, disp + every penalty, gun dep/elev + rear
 - speed, p/w per terrain, traverse, hp, view range, camo (still/moving/shooting), crew
 - **how far they spot u**: put ur tank on the map, ur mouse is the enemy. still, driving, fired in the open, fired from an opaque bush, against the average IX-X or VIII-IX tank w/ optics. counts ur camouflage, Camouflage Net and Camouflage crew skill. 36 maps to pick from
 - track repair time, w/ + w/o the maxed Repairs skill, same as the garage

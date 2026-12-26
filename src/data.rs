@@ -985,6 +985,15 @@ fn name_of(v: Node, s: Option<Node>, strings: &Strings, fallback: &str) -> Strin
     }
 }
 
+/// Distances people really fight at, in metres. The maps are about 550 m across.
+pub const PEN_AT: [u32; 4] = [50, 100, 200, 300];
+
+/// Penetration at a distance. The game's files only have two numbers: up close and at
+/// 500 m. Where the drop starts isn't in them: this takes 100 m, and a straight line from there.
+pub fn pen_at(near: f64, far: f64, metres: u32) -> f64 {
+    near - (near - far) * ((metres as f64 - 100.0) / 400.0).clamp(0.0, 1.0)
+}
+
 fn parse_shell(s: Node, strings: &Strings) -> Shell {
     let pens = nums(child_text(s, "piercingPower").unwrap_or("0"));
     let damage = child(s, "damage");
@@ -1303,6 +1312,14 @@ mod tests {
     /// Dragged guns stop where the game's own limits are.
     /// Ho-Ri Type III in the garage of game 11.22, crew skills maxed: 4.06 s with both
     /// fitted, and the game says Toolbox takes off 0.81 s, Protective Kit 0.40 s.
+    #[test]
+    fn pen_over_distance() {
+        let at = |d| pen_at(250.0, 230.0, d);
+        assert_eq!([50, 100, 200, 300, 500, 700].map(at), [250.0, 250.0, 245.0, 240.0, 230.0, 230.0]);
+        // HEAT and HE keep theirs
+        assert_eq!(pen_at(90.0, 90.0, 300), 90.0);
+    }
+
     #[test]
     fn track_repair_matches_the_game() {
         let Ok(p) = std::env::var("BLITZ_PATH") else { return };

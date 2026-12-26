@@ -483,9 +483,9 @@ impl Page<'_> {
         // shell numbers for every shell the gun has, not just the picked one
         let shells = self.t.turrets.get(loadout.turret).and_then(|t| t.guns.get(loadout.gun)).map_or(&[][..], |g| &g.shells);
         let mut out = vec![];
-        for (id, what) in [("pen", "penetration"), ("pen500", "penetration at 500 m"), ("damage", "damage"), ("velocity", "velocity")] {
-            // the 500 m number moves along with the normal one, so it's only news on its own
-            if id == "pen500" && !out.is_empty() {
+        for (id, what) in [("pen", "penetration"), ("pen300", "penetration at 300 m"), ("damage", "damage"), ("velocity", "velocity")] {
+            // the 300 m number moves along with the normal one, so it's only news on its own
+            if id == "pen300" && !out.is_empty() {
                 continue;
             }
             for (k, sh) in shells.iter().enumerate() {
@@ -501,7 +501,7 @@ impl Page<'_> {
             .into_iter()
             .filter(|r| !["pen", "damage", "velocity"].contains(&r.id))
             // the per-terrain rows repeat a change already listed
-            .filter(|r| !["pw_", "trav_med", "trav_soft", "terr_", "pen500"].iter().any(|p| r.id.starts_with(p)))
+            .filter(|r| !["pw_", "trav_med", "trav_soft", "terr_", "pen50", "pen100", "pen200", "pen300"].iter().any(|p| r.id.starts_with(p)))
             .filter_map(|r| {
                 let old = before.iter().find(|b| b.id == r.id)?.value;
                 change(&r, old, r.label.trim().trim_start_matches("+ ").to_string())

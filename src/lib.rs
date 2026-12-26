@@ -981,8 +981,11 @@ impl App {
             ui.strong("Shells");
             // wider than a narrow window: it slides sideways there
             egui::ScrollArea::horizontal().id_salt("shells").show(ui, |ui| egui::Grid::new("shells").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                for h in ["Type", "Name", "Damage", "Module", "Pen", "Pen 500 m", "Velocity", "Normal.", "Ricochet", "Range"] {
-                    ui.label(RichText::new(h).weak());
+                for h in ["Type", "Name", "Damage", "Module", "Pen 50 m", "100 m", "200 m", "300 m", "Velocity", "Normal.", "Ricochet", "Range"] {
+                    let l = ui.label(RichText::new(h).weak());
+                    if h.ends_with("0 m") {
+                        l.on_hover_text("The game's files have penetration up close and at 500 m. In between is worked out: full up to 100 m, then a straight line down.");
+                    }
                 }
                 ui.end_row();
                 for sh in &s.gun.shells {
@@ -990,8 +993,9 @@ impl App {
                     ui.label(&sh.name);
                     ui.label(fmt0(sh.damage));
                     ui.label(fmt0(sh.module_damage));
-                    ui.label(format!("{} mm", fmt0(sh.pen_near)));
-                    ui.label(format!("{} mm", fmt0(sh.pen_far)));
+                    for d in data::PEN_AT {
+                        ui.label(format!("{} mm", fmt0(data::pen_at(sh.pen_near, sh.pen_far, d))));
+                    }
                     ui.label(format!("{} m/s", fmt0(sh.speed)));
                     ui.label(format!("{}°", fmt0(sh.normalization)));
                     ui.label(format!("{}°", fmt0(sh.ricochet)));

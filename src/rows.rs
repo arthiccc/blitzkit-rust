@@ -51,7 +51,9 @@ pub fn rows(t: &Tank, s: &Stats) -> Vec<Row> {
     push(Firepower, "damage", "Damage", s.damage, 0, "", Higher, false);
     push(Firepower, "module", "Module damage", s.shell.map(|x| x.module_damage).unwrap_or(0.0), 0, "", Higher, false);
     push(Firepower, "pen", "Penetration", s.pen_near, 0, " mm", Higher, false);
-    push(Firepower, "pen500", "at 500 m", s.pen_far, 0, " mm", Higher, true);
+    for (id, label, d) in [("pen50", "at 50 m", 50), ("pen100", "at 100 m", 100), ("pen200", "at 200 m", 200), ("pen300", "at 300 m", 300)] {
+        push(Firepower, id, label, crate::data::pen_at(s.pen_near, s.pen_far, d), 0, " mm", Higher, true);
+    }
     match s.gun_type {
         GunType::Regular => push(Firepower, "reload", "Reload", s.reload, 2, " s", Lower, false),
         GunType::Clip => {

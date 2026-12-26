@@ -1,4 +1,4 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.6/blitzkit-rust.exe)
+## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
 
@@ -10,9 +10,15 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 **needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
 
-![turning on 3 gun marks on the IS-7 and E 100, with and without a camo](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/gunmarks.gif)
+![switching shells on the IS-7 and watching penetration at 50, 100, 200 and 300 m change](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/pen.gif)
 
-## new in 0.2.6
+## new in 0.2.7
+
+**[ tankopedia ]**
+- pen at **50, 100, 200 and 300 m**, for every shell. it was only at 500 m before, and nobody shoots that far on these maps
+- the game files only have pen up close and at 500 m. the rest is worked out: full pen up to 100 m, then a straight line down
+
+## from 0.2.6
 
 **[ armor ]**
 - see any tank w/ **3 Gun Marks** before u grind for them. armor tab, **Textured**, then **3 Gun Marks**
