@@ -1,8 +1,16 @@
 # blitzkit-rust
 
-<a href="https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe"><img src="docs/download.png" width="342" alt="download for windows"></a>
+### [download for windows (x64)](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe)
 
-needs the **steam** version of wotb. [what's new](https://github.com/arthiccc/blitzkit-rust/releases/latest)
+| file | [`blitzkit-rust.exe`](https://github.com/arthiccc/blitzkit-rust/releases/latest/download/blitzkit-rust.exe), about 17 MB |
+|---|---|
+| **runs on** | windows 10 or 11, 64-bit (x64) |
+| **needs** | world of tanks blitz from **steam** |
+| **install** | none, it's one file. put it anywhere |
+| **built by** | github, straight from [this code](https://github.com/arthiccc/blitzkit-rust). see the [build log](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml) |
+| **checksum** | github shows the sha256 next to the exe, under assets on the [release page](https://github.com/arthiccc/blitzkit-rust/releases/latest) |
+
+[what's new](https://github.com/arthiccc/blitzkit-rust/releases/latest)
 
 [![build](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml/badge.svg)](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml)
 ![windows only](https://img.shields.io/badge/windows-only-0078D4)

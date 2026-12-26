@@ -1,14 +1,22 @@
-## [⬇ download blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe)
+## [download for windows (x64)](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe)
 
 every wotb tank stat, offline. reads ur own game files. free, open source, no account, works offline.
 
-**1.** download the exe, put it anywhere
+| file | [`blitzkit-rust.exe`](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe), about 17 MB |
+|---|---|
+| **runs on** | windows 10 or 11, 64-bit (x64) |
+| **needs** | world of tanks blitz from **steam** |
+| **install** | none, it's one file. put it anywhere |
+| **built by** | github, straight from [this code](https://github.com/arthiccc/blitzkit-rust). see the [build log](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml) |
+| **checksum** | github shows the sha256 next to the exe, under assets at the bottom of this page |
+
+**1.** download the exe
 **2.** open it. it finds ur steam blitz folder by itself
 **3.** pick a tank
 
 > **windows says "windows protected your pc"?** that's cuz the exe isn't signed (certificates cost money). click **more info**, then **run anyway**. rather not? the code is all here, build it urself w/ `cargo build --release`
 
-**needs:** windows + the **steam** version of wotb. microsoft store version, phones and mac don't work.
+doesn't work w/ the microsoft store version, phones or mac.
 
 ![switching shells on the IS-7 and watching penetration at 50, 100, 200 and 300 m change](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/pen.gif)
 
