@@ -183,6 +183,8 @@ struct ArmorView {
     grab: Option<Grab>,
     /// the tank whose gun height the face hug is seen from
     hugger: Option<usize>,
+    /// what is typed in its list, while that is open
+    hug_search: Option<String>,
     /// best gun block, and what it was worked out for
     block: Option<(String, Option<guide::GunBlock>)>,
     /// what the barrel does in the current frame
@@ -276,6 +278,7 @@ impl App {
                 show_tracks: true,
                 aim: (0.0, 0.0),
                 hugger: None,
+                hug_search: None,
                 block: None,
                 took: 0.0,
                 last_cam: Default::default(),
@@ -1423,14 +1426,38 @@ impl App {
                     }
                 }
                 let name = av.hugger.map_or("Pick a tank".into(), |j| format!("{} {}", roman(db.tanks[j].tier), db.tanks[j].name));
-                egui::ComboBox::from_id_salt("hugger").width(190.0).height(360.0).selected_text(name).show_ui(ui, |ui| {
-                    for &(h, j) in &all {
-                        let e = &db.tanks[j];
-                        if ui.selectable_label(av.hugger == Some(j), format!("{h:.2} m   {} {}", roman(e.tier), e.name)).clicked() {
-                            to = Some((h, Some(j)));
-                        }
+                let list = egui::ComboBox::from_id_salt("hugger").width(190.0).height(400.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).selected_text(name);
+                let open = list.show_ui(ui, |ui| {
+                    let first = av.hug_search.is_none();
+                    let typed = av.hug_search.get_or_insert_default();
+                    let field = ui.add(egui::TextEdit::singleline(typed).hint_text("Search…").desired_width(240.0));
+                    if first {
+                        field.request_focus();
                     }
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    // lowest gun first, or the closest name while searching
+                    let mut found = all.clone();
+                    if !typed.trim().is_empty() {
+                        let score = |j: usize| search::score(typed, &db.tanks[j].name, &db.tanks[j].key);
+                        found.retain(|e| score(e.1).is_some());
+                        found.sort_by_key(|e| score(e.1));
+                    }
+                    if found.is_empty() {
+                        ui.weak("No such tank one tier up or down");
+                    }
+                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                        for (k, &(h, j)) in found.iter().enumerate() {
+                            let e = &db.tanks[j];
+                            if ui.selectable_label(av.hugger == Some(j), format!("{h:.2} m   {} {}", roman(e.tier), e.name)).clicked() || (enter && k == 0 && !typed.trim().is_empty()) {
+                                to = Some((h, Some(j)));
+                                ui.close();
+                            }
+                        }
+                    });
                 });
+                if open.inner.is_none() {
+                    av.hug_search = None;
+                }
                 if let Some((h, who)) = to {
                     cam.eye_at(h);
                     av.hugger = who;
@@ -1625,7 +1652,7 @@ impl App {
             p.text(at, egui::Align2::LEFT_TOP, format!("{:.0}%", share * 100.0), font(30.0), Color32::WHITE);
             p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, if av.pose == Pose::HullDown { "of hits on the turret go in" } else { "of hits go in from here" }, font(13.0), Color32::from_gray(190));
             let mm = t.turrets[self.loadout.turret].guns[self.loadout.gun].barrel;
-            if av.show_barrel && av.barrel.covers > 0.0 {
+            if av.show_barrel && av.barrel.covers >= 0.005 {
                 let mut lines = vec![format!("The barrel is {:.0}% of what they see", av.barrel.covers * 100.0)];
                 lines.push(if av.barrel.stops > 0.005 {
                     format!("and stops {:.0}% of shots that would go in there", av.barrel.stops * 100.0)
