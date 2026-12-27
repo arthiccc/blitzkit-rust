@@ -20,6 +20,11 @@ impl Camera {
         let (sp, cp) = self.pitch.sin_cos();
         [self.target[0] + self.dist * cp * sy, self.target[1] + self.dist * sp, self.target[2] + self.dist * cp * cy]
     }
+
+    /// Moves the eye up or down to a height above the ground, still looking at the same spot.
+    pub fn eye_at(&mut self, height: f32) {
+        self.pitch = ((height - self.target[1]) / self.dist).clamp(-0.95, 0.95).asin();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -569,6 +574,16 @@ mod speed {
 
     /// Run with --release. Turns three tanks in a big window and times each step.
     /// FRAMES=dir saves the pictures, to compare before and after a change.
+    #[test]
+    fn enemy_height() {
+        let mut c = Camera { yaw: std::f32::consts::PI, pitch: 0.0, dist: 5.0, target: [0.0, 1.8, -1.5], fov: 0.75 };
+        c.eye_at(2.8);
+        assert!((c.eye()[1] - 2.8).abs() < 1e-4);
+        c.dist = 9.0;
+        c.eye_at(1.5);
+        assert!((c.eye()[1] - 1.5).abs() < 1e-4);
+    }
+
     #[test]
     fn turning_a_tank() {
         let Ok(install) = std::env::var("BLITZ_PATH") else { return };

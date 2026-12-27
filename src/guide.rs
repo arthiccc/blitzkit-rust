@@ -708,6 +708,15 @@ fn tips(c: &Ctx) -> Vec<String> {
     out
 }
 
+/// Tanks this one can meet, one tier up or down, by how high their gun sits
+/// above the ground: (meters, tank), lowest first.
+pub fn gun_heights(db: &Db, i: usize) -> Vec<(f32, usize)> {
+    let tier = db.tanks[i].tier;
+    let mut v: Vec<_> = db.tanks.iter().enumerate().filter(|(j, t)| *j != i && t.tier.abs_diff(tier) <= 1).filter_map(|(j, t)| Some((armor::gun_pivot(t, t.top_loadout())?[1], j))).collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

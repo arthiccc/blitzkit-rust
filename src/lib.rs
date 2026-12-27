@@ -181,6 +181,8 @@ struct ArmorView {
     /// the turret or gun was dragged, so `aim` wins over the pose
     by_hand: bool,
     grab: Option<Grab>,
+    /// the tank whose gun height the face hug is seen from
+    hugger: Option<usize>,
     /// best gun block, and what it was worked out for
     block: Option<(String, Option<guide::GunBlock>)>,
     /// what the barrel does in the current frame
@@ -273,6 +275,7 @@ impl App {
                 show_barrel: true,
                 show_tracks: true,
                 aim: (0.0, 0.0),
+                hugger: None,
                 block: None,
                 took: 0.0,
                 last_cam: Default::default(),
@@ -1262,7 +1265,7 @@ impl App {
             }
             for (p, label, tip) in [
                 (Pose::HullDown, "Hull down", "On a ridge, gun all the way down, as the enemy sees you. Counts turret hits only."),
-                (Pose::FaceHug, "Face hug", "Nose to nose, gun all the way up"),
+                (Pose::FaceHug, "Face hug", "Nose to nose, gun all the way up. Pick how tall the enemy is."),
                 (Pose::GunBlock, "Gun block", "Move the gun and turret and see what the barrel stops"),
             ] {
                 if ui.selectable_label(av.pose == p, label).on_hover_text(tip).clicked() {
@@ -1390,8 +1393,54 @@ impl App {
                 let nose = av.plates.iter().filter(|p| p.part == armor::Part::Hull).flat_map(|p| p.v).map(|v| v[2]).fold(0.0, f32::min);
                 let dist = (pivot[2] - nose + 2.2).max(5.0);
                 av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: 0.0, dist, target: pivot, fov: 0.75 });
+                av.hugger = None;
             }
             _ => {}
+        }
+        // ---- face hug: how high the enemy's gun is
+        if let (Pose::FaceHug, Some(cam)) = (av.pose, &mut av.cam) {
+            let all = guide::gun_heights(db, i);
+            let mut now = cam.eye()[1];
+            // moved away from it by hand
+            if av.hugger.is_some_and(|j| all.iter().all(|e| e.1 != j || (e.0 - now).abs() > 0.02)) {
+                av.hugger = None;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Enemy gun height");
+                let mut to = None;
+                if ui.add(egui::Slider::new(&mut now, 1.2..=3.0).clamping(egui::SliderClamping::Never).fixed_decimals(2).suffix(" m")).changed() {
+                    to = Some((now, None));
+                }
+                let mine = pivot[1];
+                if ui.selectable_label(av.hugger.is_none() && (now - mine).abs() < 0.005, "Same as mine").on_hover_text(format!("{mine:.2} m")).clicked() {
+                    to = Some((mine, None));
+                }
+                for (share, label, tip) in [(1, "Low", "1 in 10 sit this low or lower"), (5, "Middle", "The middle one"), (9, "Tall", "1 in 10 sit this high or higher")] {
+                    let Some(&(h, j)) = all.get((all.len() * share / 10).min(all.len().saturating_sub(1))) else { continue };
+                    let e = &db.tanks[j];
+                    if ui.selectable_label(av.hugger == Some(j), label).on_hover_text(format!("{} {}, {h:.2} m\n{tip} of the tanks one tier up or down", roman(e.tier), e.name)).clicked() {
+                        to = Some((h, Some(j)));
+                    }
+                }
+                let name = av.hugger.map_or("Pick a tank".into(), |j| format!("{} {}", roman(db.tanks[j].tier), db.tanks[j].name));
+                egui::ComboBox::from_id_salt("hugger").width(190.0).height(360.0).selected_text(name).show_ui(ui, |ui| {
+                    for &(h, j) in &all {
+                        let e = &db.tanks[j];
+                        if ui.selectable_label(av.hugger == Some(j), format!("{h:.2} m   {} {}", roman(e.tier), e.name)).clicked() {
+                            to = Some((h, Some(j)));
+                        }
+                    }
+                });
+                if let Some((h, who)) = to {
+                    cam.eye_at(h);
+                    av.hugger = who;
+                    now = h;
+                }
+                let d = now - mine;
+                if d.abs() >= 0.05 {
+                    ui.label(RichText::new(format!("{:.0} cm {} than yours", d.abs() * 100.0, if d > 0.0 { "higher" } else { "lower" })).weak());
+                }
+            });
         }
         if best_angle {
             let (a, _) = guide::bounce_angle(&av.plates, &ss);
@@ -1476,6 +1525,7 @@ impl App {
         }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let height = cam.eye()[1];
             // two fingers on a touch screen
             let pinch = ui.input(|i| i.zoom_delta());
             if pinch != 1.0 {
@@ -1483,6 +1533,10 @@ impl App {
             }
             if scroll != 0.0 {
                 cam.dist = (cam.dist * (1.0 - scroll * 0.002)).clamp(1.0, 60.0);
+            }
+            // closer or further, but the enemy doesn't grow
+            if av.pose == Pose::FaceHug && (pinch != 1.0 || scroll != 0.0) {
+                cam.eye_at(height);
             }
         }
         let mut buttons = vec![];

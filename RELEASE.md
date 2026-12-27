@@ -2,12 +2,12 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 | | |
 |---|---|
-| **file** | [blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.7/blitzkit-rust.exe) |
+| **file** | [blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.8/blitzkit-rust.exe) |
 | **runs on** | windows 10 or 11, 64-bit (x64). no arm, 32-bit, mac, linux or phone build |
 | **size** | @SIZE@ |
 | **type** | the app itself, not an installer or a zip |
 | **signed** | no, so windows will warn u (see below) |
-| **built by** | [github actions](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml), from [this code](https://github.com/arthiccc/blitzkit-rust/tree/0.2.7) |
+| **built by** | [github actions](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml), from [this code](https://github.com/arthiccc/blitzkit-rust/tree/0.2.8) |
 | **sha256** | `@SHA256@` |
 
 to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should give the same sha256.
@@ -20,9 +20,16 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 
 **needs:** world of tanks blitz from **steam**, on the same pc. the microsoft store version doesn't work. if windows says `VCRUNTIME140.dll` is missing, install microsoft's [visual c++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). it never writes to the game folder.
 
-![switching shells on the IS-7 and watching penetration at 50, 100, 200 and 300 m change](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/pen.gif)
+![changing how tall the enemy is while face hugging an IS-7](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/facehug.gif)
 
-## new in 0.2.7
+## new in 0.2.8
+
+**[ armor ]**
+- **Face hug** now lets u pick how high the enemy's gun is: low, middle, tall, or any real tank one tier up or down. it used to be always ur own height
+- it matters a lot. the IS-7's upper plate holds its own AP against a low tank, but a tall one shoots down on it and the middle goes green
+- gun heights come from the game files
+
+## from 0.2.7
 
 **[ tankopedia ]**
 - pen at **50, 100, 200 and 300 m**, for every shell. it was only at 500 m before, and nobody shoots that far on these maps
