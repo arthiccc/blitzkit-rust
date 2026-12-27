@@ -708,6 +708,173 @@ fn tips(c: &Ctx) -> Vec<String> {
     out
 }
 
+/// Whether to keep swinging the hull or turret in front of an enemy, and how far.
+/// Angles are how many degrees left of the nose the enemy is. Tanks are close to
+/// the same on both sides, so the other way round works too.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Wiggle {
+    /// the best angle to stand still at
+    pub best: f32,
+    /// swing the hull between these with the turret on the enemy, none when
+    /// standing still is as good
+    pub hull: Option<(f32, f32)>,
+    /// swing the turret between these, none when it doesn't help
+    pub turret: Option<(f32, f32)>,
+    /// how much of the tank (m2) an aimed shot nearly always goes through:
+    /// standing at `best`, and doing the swings above
+    pub still: f64,
+    pub moving: f64,
+}
+
+impl Wiggle {
+    pub fn helps(&self) -> bool {
+        self.hull.is_some() || self.turret.is_some()
+    }
+
+    /// What to do, in words. `speed` is degrees a second.
+    pub fn say(&self, speed: f32) -> String {
+        let still = if self.best == 0.0 { "nose straight at him".into() } else { format!("hull {:.0}° off him, either side", self.best.abs()) };
+        if !self.helps() {
+            return format!("Swinging doesn't help this tank against this shell. Best is {still}.");
+        }
+        let mut out = match self.hull {
+            Some((a, b)) if a < 0.0 && b > 0.0 => format!("Swing the hull {:.0}° one way, {:.0}° the other", a.abs().max(b), a.abs().min(b)),
+            Some((a, b)) if a == 0.0 || b == 0.0 => format!("Swing the hull from straight at him to {:.0}° off and back, either side", a.abs().max(b.abs())),
+            Some((a, b)) => format!("Swing the hull between {:.0}° and {:.0}° off him, either side", a.abs().min(b.abs()), a.abs().max(b.abs())),
+            None => format!("Keep the {still}"),
+        };
+        if let Some((a, b)) = self.hull {
+            out += &format!(" ({:.1} s each way)", (b - a) / speed.max(1.0));
+        }
+        out += &match self.turret {
+            Some((a, b)) => format!(". Swing the turret {:.0}° one way, {:.0}° the other.", a.abs().max(b), a.abs().min(b)),
+            None => ". Keep the gun on him.".into(),
+        };
+        out
+    }
+
+    pub fn gain(&self) -> String {
+        if self.helps() {
+            format!("Open to an aimed shot: {:.2} m² standing still at {:.0}°, {:.2} m² swinging", self.still, self.best.abs(), self.moving)
+        } else {
+            format!("Open to an aimed shot: {:.2} m²", self.still)
+        }
+    }
+
+    /// (hull, turret) this many seconds in, turning `speed` degrees a second.
+    pub fn at(&self, time: f32, speed: f32) -> (f32, f32) {
+        let swing = |(a, b): (f32, f32), speed: f32| {
+            let way = (b - a).max(0.1);
+            let k = (time * speed / way + 0.5) % 2.0;
+            a + way * if k > 1.0 { 2.0 - k } else { k }
+        };
+        // the turret is busy staying on him too, so its own swing goes slower
+        (self.hull.map_or(self.best, |h| swing(h, speed)), self.turret.map_or(0.0, |u| swing(u, speed * 0.6)))
+    }
+}
+
+/// A swing longer than this (seconds) gives the enemy time to follow it.
+const SWING: f32 = 1.0;
+/// How often shots at a spot have to go in for it to count as open. The middle one
+/// is what's shown. A swing has to win at all three, so it doesn't hang on the pick.
+const OPEN: [f32; 3] = [0.5, 0.75, 0.9];
+
+type Areas = [f64; 3];
+
+/// Clearly less open: a tenth off the shown number and no worse at the others.
+fn beats(a: &Areas, b: &Areas) -> bool {
+    a[1] <= b[1] * 0.9 && a[1] <= b[1] - 0.02 && a[0] <= b[0] && a[2] <= b[2]
+}
+
+/// Works out how to swing from the armor alone. `hull` and `turret` are how fast
+/// they turn, in degrees a second.
+pub fn wiggle(raw: &RawModel, t: &Tank, l: Loadout, s: &ShotShell, armor_f: f32, hull: f32, turret: f32) -> Option<Wiggle> {
+    const PX: usize = 150;
+    let gun = t.turrets.get(l.turret)?.guns.get(l.gun)?;
+    let plain = armor::assemble(raw, t, l, armor_f);
+    let seen = plain.iter().filter(|p| !matches!(p.part, Part::Gun | Part::Barrel | Part::Track)).flat_map(|p| p.v);
+    let (mut top, mut wide) = (0f32, 0f32);
+    for v in seen {
+        top = top.max(v[1]);
+        wide = wide.max(v[0].hypot(v[2]));
+    }
+    if wide <= 0.0 {
+        return None;
+    }
+    // what goes in where, with the hull at `h` and the turret at `u` as the enemy
+    // sees them. The tank turns around its own middle, so the picture does too
+    let look = |h: f32, u: f32| {
+        let (_, turn) = gun.limit(0.0, h + u, (0.0, 0.0));
+        let mut p = plain.clone();
+        aim(&mut p, t, l, 0.0, turn);
+        let cam = Camera { yaw: (180.0 + h).to_radians(), pitch: 0.02, dist: 60.0, target: [0.0, top / 2.0, 0.0], fov: 2.0 * (wide / 60.0).atan() };
+        raster::render(&p, &cam, PX, PX, s, ColorMode::Penetration, Layers { primary: true, spaced: true }).chances(&p, s)
+    };
+    // the shell lands within 15 cm of where he aims
+    let px = 2.0 * wide / PX as f32;
+    let blur = ((0.15 / px).round() as usize).max(1);
+    let open = |looks: &[&Vec<f32>]| -> Areas {
+        // running sums, so the blur costs the same at any size
+        let mut sum = vec![0f64; (PX + 1) * (PX + 1)];
+        for y in 0..PX {
+            let mut row = 0f64;
+            for x in 0..PX {
+                row += looks.iter().map(|l| l[y * PX + x] as f64).sum::<f64>();
+                sum[(y + 1) * (PX + 1) + x + 1] = sum[y * (PX + 1) + x + 1] + row;
+            }
+        }
+        let side = 2 * blur + 1;
+        let n = (looks.len() * side * side) as f64;
+        let mut out = [0f64; 3];
+        for y in 0..=PX - side {
+            for x in 0..=PX - side {
+                let at = |x: usize, y: usize| sum[y * (PX + 1) + x];
+                let c = (at(x + side, y + side) + at(x, y) - at(x + side, y) - at(x, y + side)) / n;
+                OPEN.iter().zip(&mut out).for_each(|(o, k)| *k += (c >= *o as f64) as u32 as f64);
+            }
+        }
+        out.map(|k| k * (px as f64).powi(2))
+    };
+    let score = |a: &Areas| a.iter().sum::<f64>();
+    let least = |all: Vec<(usize, usize, Areas)>| all.into_iter().min_by(|a, b| score(&a.2).total_cmp(&score(&b.2)));
+
+    // hull: a look every 5 degrees, then every way to stand and every swing
+    let at: Vec<f32> = (0..=9).map(|k| k as f32 * 5.0).collect();
+    // swings may cross the middle
+    let around: Vec<f32> = (-4..=9).map(|k| k as f32 * 5.0).collect();
+    let looks: Vec<Vec<f32>> = around.iter().map(|h| look(*h, 0.0)).collect();
+    let zero = around.len() - at.len();
+    let (stand, _, still) = least((zero..around.len()).map(|k| (k, k, open(&[&looks[k]]))).collect())?;
+    // the turret has to keep up to stay on him
+    let hull = if gun_only(t, l) { hull } else { hull.min(turret) };
+    let swings = |n: usize, speed: f32| {
+        let most = ((speed * SWING).clamp(10.0, 40.0) / 5.0) as usize;
+        (0..n).flat_map(move |a| (a + 2..n.min(a + most + 1)).map(move |b| (a, b)))
+    };
+    let all = swings(around.len(), hull).map(|(a, b)| (a, b, open(&looks[a..=b].iter().collect::<Vec<_>>()))).collect();
+    let hull = least(all).filter(|w| beats(&w.2, &still));
+
+    // turret, on top of what the hull does
+    let (a, b, so_far) = hull.unwrap_or((stand, stand, still));
+    let turns: Vec<f32> = (-4..=4).map(|k| k as f32 * 5.0).collect();
+    let turret = (!gun_only(t, l)).then(|| {
+        let looks: Vec<Vec<Vec<f32>>> = turns.iter().map(|u| around[a..=b].iter().map(|h| look(*h, *u)).collect()).collect();
+        let test = |c: usize, d: usize| (c, d, open(&looks[c..=d].iter().flatten().collect::<Vec<_>>()));
+        // it has to come past the enemy to shoot, and beat leaving it turned a bit
+        let zero = turns.len() / 2;
+        let parked = least((0..turns.len()).map(|c| test(c, c)).collect())?.2;
+        least(swings(turns.len(), turret).filter(|(c, d)| (*c..=*d).contains(&zero)).map(|(c, d)| test(c, d)).collect())
+            .filter(|w| beats(&w.2, &so_far) && beats(&w.2, &parked))
+    }).flatten();
+    Some(Wiggle {
+        best: around[stand],
+        hull: hull.map(|w| (around[w.0], around[w.1])),
+        turret: turret.map(|w| (turns[w.0], turns[w.1])),
+        still: still[1],
+        moving: turret.map_or(so_far[1], |w| w.2[1]),
+    })
+}
+
 /// Tanks this one can meet, one tier up or down, by how high their gun sits
 /// above the ground: (meters, tank), lowest first.
 pub fn gun_heights(db: &Db, i: usize) -> Vec<(f32, usize)> {
@@ -720,6 +887,30 @@ pub fn gun_heights(db: &Db, i: usize) -> Vec<(f32, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wiggle_words_and_motion() {
+        let w = Wiggle { best: -20.0, hull: Some((-15.0, 5.0)), turret: None, still: 0.5, moving: 0.3 };
+        assert_eq!(w.say(20.0), "Swing the hull 15° one way, 5° the other (1.0 s each way). Keep the gun on him.");
+        for k in 0..200 {
+            let (h, u) = w.at(k as f32 * 0.05, 20.0);
+            assert!((-15.0..=5.0).contains(&h) && u == 0.0);
+        }
+        // never faster than the tank turns
+        assert!((w.at(1.05, 20.0).0 - w.at(1.0, 20.0).0).abs() <= 1.001);
+        let one_side = Wiggle { hull: Some((-20.0, -5.0)), ..w };
+        assert!(one_side.say(15.0).starts_with("Swing the hull between 5° and 20° off him"));
+        let still = Wiggle { hull: None, ..w };
+        assert_eq!(still.say(20.0), "Swinging doesn't help this tank against this shell. Best is hull 20° off him, either side.");
+        assert_eq!(still.at(3.0, 20.0), (-20.0, 0.0));
+    }
+
+    #[test]
+    fn a_swing_has_to_win_every_way() {
+        assert!(beats(&[0.8, 0.3, 0.1], &[0.9, 0.5, 0.2]));
+        assert!(!beats(&[1.0, 0.3, 0.1], &[0.9, 0.5, 0.2]), "more open to half chances");
+        assert!(!beats(&[0.8, 0.48, 0.1], &[0.9, 0.5, 0.2]), "too little to bother");
+    }
 
     /// Every tank of a real install gets a full, legal setup for every goal.
     #[test]

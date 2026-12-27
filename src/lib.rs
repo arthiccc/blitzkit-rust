@@ -156,6 +156,8 @@ enum Pose {
     FaceHug,
     /// gun and turret moved by hand, to put the barrel in front of a weak spot
     GunBlock,
+    /// hull and turret swinging in front of an enemy
+    Wiggle,
 }
 
 /// A turret or gun being dragged: degrees per point of mouse movement.
@@ -187,6 +189,10 @@ struct ArmorView {
     hug_search: Option<String>,
     /// best gun block, and what it was worked out for
     block: Option<(String, Option<guide::GunBlock>)>,
+    /// how to wiggle, and what it was worked out for
+    wiggle: Option<(String, Option<guide::Wiggle>)>,
+    /// seconds into the swing, and whether it runs
+    swing: (f32, bool),
     /// what the barrel does in the current frame
     barrel: raster::Block,
     shooter: Shooter,
@@ -280,6 +286,8 @@ impl App {
                 hugger: None,
                 hug_search: None,
                 block: None,
+                wiggle: None,
+                swing: (0.0, true),
                 took: 0.0,
                 last_cam: Default::default(),
                 by_hand: false,
@@ -1270,6 +1278,7 @@ impl App {
                 (Pose::HullDown, "Hull down", "On a ridge, gun all the way down, as the enemy sees you. Counts turret hits only."),
                 (Pose::FaceHug, "Face hug", "Nose to nose, gun all the way up. Pick how tall the enemy is."),
                 (Pose::GunBlock, "Gun block", "Move the gun and turret and see what the barrel stops"),
+                (Pose::Wiggle, "Wiggle", "How far to swing the hull and turret in front of an enemy, and whether it helps"),
             ] {
                 if ui.selectable_label(av.pose == p, label).on_hover_text(tip).clicked() {
                     new_pose = Some(if av.pose == p { Pose::None } else { p });
@@ -1331,12 +1340,47 @@ impl App {
                 }).color(garage::ORANGE));
             });
         }
+        // ---- wiggle: the swing that leaves the least open, played on the tank
+        let mut swung = None;
+        if av.pose == Pose::Wiggle {
+            let l = self.loadout;
+            let (hull, turret) = (stats.hull_traverse as f32, stats.turret_traverse as f32);
+            let key = format!("{i} {l:?} {} {hull} {turret} {ss:?}", m.armor_f);
+            if av.wiggle.as_ref().is_none_or(|b| b.0 != key) {
+                av.wiggle = Some((key, guide::wiggle(raw, t, l, &ss, m.armor_f as f32, hull, turret)));
+            }
+            if new_pose == Some(Pose::Wiggle) {
+                av.swing = (0.0, true);
+            }
+            if let Some(w) = av.wiggle.as_ref().and_then(|b| b.1) {
+                let keep_up = if guide::gun_only(t, l) { hull } else { hull.min(turret) };
+                ui.horizontal_wrapped(|ui| {
+                    if w.helps() && ui.button(if av.swing.1 { "Pause" } else { "Play" }).clicked() {
+                        av.swing.1 = !av.swing.1;
+                        av.by_hand = false;
+                    }
+                    ui.label(RichText::new(w.say(keep_up)).color(garage::ORANGE));
+                    ui.label(RichText::new(w.gain()).weak()).on_hover_text(
+                        "Open = an aimed shot goes in there at least 3 times out of 4, landing within 15 cm of the aim.\nWorked out from the armor, with a level enemy straight ahead who shoots at a random moment.\nThe weakest spot stays weak. Swinging makes the open part smaller and harder to hold an aim on.",
+                    );
+                });
+                if av.swing.1 {
+                    if w.helps() {
+                        av.swing.0 += ui.input(|i| i.stable_dt).min(0.05);
+                        ui.ctx().request_repaint();
+                    }
+                    let (h, u) = w.at(av.swing.0, keep_up);
+                    av.aim = (0.0, h + u);
+                    swung = Some(h);
+                }
+            }
+        }
         let gun = &t.turrets[self.loadout.turret].guns[self.loadout.gun];
         let more = (stats.depression - gun.depression, stats.elevation - gun.elevation);
         let (up, turn) = match av.pose {
             _ if av.by_hand => av.aim,
             Pose::None => (0.0, 0.0),
-            Pose::GunBlock => av.aim,
+            Pose::GunBlock | Pose::Wiggle => av.aim,
             Pose::HullDown => (-stats.depression as f32, 0.0),
             Pose::FaceHug => (stats.elevation as f32, 0.0),
         };
@@ -1398,7 +1442,18 @@ impl App {
                 av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: 0.0, dist, target: pivot, fov: 0.75 });
                 av.hugger = None;
             }
+            Some(Pose::Wiggle) => {
+                // the whole tank stays in view as it turns
+                let body = av.plates.iter().filter(|p| !matches!(p.part, armor::Part::Barrel | armor::Part::Track)).flat_map(|p| p.v);
+                let (wide, top) = body.fold((0f32, 0f32), |(w, h), v| (w.max(v[0].hypot(v[2] * 0.6)), h.max(v[1])));
+                let fov = 2.0 * (wide.max(top * 0.62) * 1.05 / 40.0).atan();
+                av.cam = Some(raster::Camera { yaw: std::f32::consts::PI, pitch: 0.02, dist: 40.0, target: [0.0, top * 0.55, 0.0], fov });
+            }
             _ => {}
+        }
+        // the hull swings by moving the enemy around it, the turret turns back to him
+        if let (Some(h), Some(cam)) = (swung, &mut av.cam) {
+            cam.yaw = (180.0 + h).to_radians();
         }
         // ---- face hug: how high the enemy's gun is
         if let (Pose::FaceHug, Some(cam)) = (av.pose, &mut av.cam) {
@@ -1537,6 +1592,7 @@ impl App {
             }
             ui.ctx().request_repaint();
         } else if resp.dragged() {
+            av.swing.1 = false;
             let d = resp.drag_delta();
             if let Some(g) = grabbed {
                 av.aim = gun.limit(up - d.y * g.up, turn + d.x * g.turn, more);

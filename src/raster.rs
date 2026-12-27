@@ -87,6 +87,20 @@ pub struct Block {
 }
 
 impl Frame {
+    /// Penetration chance at every pixel, 0 where a shell would miss.
+    pub fn chances(&self, plates: &[Plate], s: &ShotShell) -> Vec<f32> {
+        (0..self.primary.len())
+            .map(|i| {
+                let (x, y) = (i % self.w, i / self.w);
+                let Some((Some(p), sp, gap)) = self.pick(x, y) else { return 0.0 };
+                if plates[p].part == Part::Gun {
+                    return 0.0;
+                }
+                shot_past_barrel(&self.hits[p], plates[p].thickness, sp.map(|k| (&self.hits[k], gap)), self.past(x, y), s).0
+            })
+            .collect()
+    }
+
     /// Average penetration chance over the visible armor, for (whole tank, turret).
     /// The gun is left out: its barrel would count as armor.
     pub fn through(&self, plates: &[Plate], s: &ShotShell) -> (Option<f64>, Option<f64>) {

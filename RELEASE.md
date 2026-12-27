@@ -2,12 +2,12 @@ every wotb tank stat, offline. reads ur own game files. free, open source, no ac
 
 | | |
 |---|---|
-| **file** | [blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.9/blitzkit-rust.exe) |
+| **file** | [blitzkit-rust.exe](https://github.com/arthiccc/blitzkit-rust/releases/download/0.2.10/blitzkit-rust.exe) |
 | **runs on** | windows 10 or 11, 64-bit (x64). no arm, 32-bit, mac, linux or phone build |
 | **size** | @SIZE@ |
 | **type** | the app itself, not an installer or a zip |
 | **signed** | no, so windows will warn u (see below) |
-| **built by** | [github actions](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml), from [this code](https://github.com/arthiccc/blitzkit-rust/tree/0.2.9) |
+| **built by** | [github actions](https://github.com/arthiccc/blitzkit-rust/actions/workflows/build.yml), from [this code](https://github.com/arthiccc/blitzkit-rust/tree/0.2.10) |
 | **sha256** | `@SHA256@` |
 
 to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should give the same sha256.
@@ -20,9 +20,18 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 
 **needs:** world of tanks blitz from **steam**, on the same pc. the microsoft store version doesn't work. if windows says `VCRUNTIME140.dll` is missing, install microsoft's [visual c++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). it never writes to the game folder.
 
-![typing e100 in the face hug tank list and pressing enter](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/facehug-search.gif)
+![the IS-7 swinging its hull with the turret staying on the enemy](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/wiggle.gif)
 
-## new in 0.2.9
+## new in 0.2.10
+
+**[ armor ]**
+- **Wiggle**: how far to swing the hull and turret in front of an enemy, played on the tank at the speed it really turns
+- it checks if wiggling even helps, vs just standing at the best angle. vs its own AP the IS-7 goes from 0.44 to 0.33 m² open to an aimed shot, Object 263 from 0.72 to 0.29
+- some tanks are better off standing still, and it says so. E 100: park at 30° and don't swing. light tanks: wiggling only shows more side
+- swinging the turret rarely helps, mostly it's the hull
+- worked out from the armor, for a level enemy in front who shoots at a random moment. the weakest spot stays weak, it's just smaller and harder to hold an aim on
+
+## from 0.2.9
 
 **[ armor ]**
 - face hug's **Pick a tank** has a search now. open it and type, enter picks the first one. `e100` finds E 100, typos are ok
