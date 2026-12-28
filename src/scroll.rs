@@ -32,8 +32,8 @@ impl How {
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         ui.label("Hold the middle mouse button and move:");
-        ui.radio_value(&mut self.grab, false, "Like a scrollbar").on_hover_text("Move down to go down. From top to bottom is the whole list.");
-        ui.radio_value(&mut self.grab, true, "Like a phone").on_hover_text("The page sticks to the mouse. Let go while moving to throw it.");
+        ui.radio_value(&mut self.grab, false, "Like a scrollbar").on_hover_text("Move down to go down. From top to bottom is the whole list. Let go while moving and it slides on.");
+        ui.radio_value(&mut self.grab, true, "Like a phone").on_hover_text("The page sticks to the mouse. Let go while moving and it slides on.");
         ui.separator();
         ui.add(egui::Slider::new(&mut self.speed, 0.25..=4.0).step_by(0.25).suffix("x").text("Speed"));
     }
@@ -117,8 +117,16 @@ struct Hold {
     to: [Option<f32>; 2],
     pass: u64,
     held: bool,
+    /// points the page moves for one of the mouse
+    gain: Vec2,
+    /// the fastest a slide gets: a good flick crosses the whole list, but you see it go
+    top: Vec2,
+    /// how fast it slides on after letting go, in points a second
     vel: Vec2,
 }
+
+/// How quickly a slide slows down. Lower goes further.
+const DRAG: f32 = 1.5;
 
 fn key() -> egui::Id {
     egui::Id::unique("middle button scrolling")
@@ -164,13 +172,15 @@ pub fn begin(ctx: &egui::Context, how: How) {
     ctx.input(|i| {
         if h.held && !b.down {
             h.held = false;
-            h.vel = if how.grab { -i.pointer.velocity() * how.speed } else { Vec2::ZERO };
+            let v = i.pointer.velocity();
+            // letting go of a mouse that stands still isn't a throw
+            h.vel = if v.length() < 40.0 { Vec2::ZERO } else { (v * h.gain).clamp(-h.top, h.top) };
         }
         if !h.held {
             if b.pressed || i.pointer.any_pressed() || i.smooth_scroll_delta() != Vec2::ZERO {
                 h.vel = Vec2::ZERO;
             }
-            h.vel *= (-3.0 * i.stable_dt.min(0.05)).exp();
+            h.vel *= (-DRAG * i.stable_dt.min(0.05)).exp();
             if h.vel.length() < 15.0 {
                 h.vel = Vec2::ZERO;
             }
@@ -251,18 +261,18 @@ fn drive<R>(ui: &egui::Ui, name: &'static str, out: &ScrollAreaOutput<R>) {
         if h.names[d] != Some(name) {
             continue;
         }
-        let step = match (h.held, how.grab) {
-            (true, true) => -delta[d] * how.speed,
-            (true, false) => delta[d] * how.speed * out.content_size[d] / out.inner_rect.size()[d].max(1.0),
-            (false, _) => h.vel[d] * dt,
-        };
+        h.gain[d] = how.speed * if how.grab { -1.0 } else { out.content_size[d] / out.inner_rect.size()[d].max(1.0) };
+        h.top[d] = (room[d] * DRAG * 1.2).max(2000.0);
+        let step = if h.held { delta[d] * h.gain[d] } else { h.vel[d] * dt };
         if step != 0.0 {
             h.to[d] = Some((offset[d] + step).clamp(0.0, room[d]));
         }
     }
-    if h.to != [None; 2] {
+    if h.names.contains(&Some(name)) {
         ctx.data_mut(|d| d.insert_temp(key(), h));
-        ctx.request_repaint();
+        if h.to != [None; 2] {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -349,8 +359,8 @@ mod tests {
     #[test]
     fn middle_button() {
         let (bar, after) = dragged(How { grab: false, speed: 1.0 });
-        // a tenth of the height is a tenth of the list, and it stays there
-        assert!((bar - 1100.0).abs() < 25.0 && (after - bar).abs() < 1.0, "{bar} {after}");
+        // a tenth of the height is a tenth of the list, then it slides on to the bottom
+        assert!((1095.0..1200.0).contains(&bar) && after == 1800.0, "{bar} {after}");
         let (grab, after) = dragged(How { grab: true, speed: 1.0 });
         // sticks to the mouse, then flies on the same way
         assert!((870.0..=880.0).contains(&grab) && after < grab - 20.0 && after > 0.0, "{grab} {after}");
