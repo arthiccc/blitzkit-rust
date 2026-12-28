@@ -167,7 +167,8 @@ mod tests {
             v.into_iter().map(|x| x.1).collect::<Vec<_>>()
         };
         for q in ["animated", "Animated", "animted", "animatde", "aniamted", "animation"] {
-            assert_eq!(find(q), ["Moon Palace"], "{q}");
+            // a typo guess may follow
+            assert_eq!(find(q)[0], "Moon Palace", "{q}");
         }
         // names first
         assert_eq!(find("anim"), ["Animal Instinct", "Moon Palace"]);
