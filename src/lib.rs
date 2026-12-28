@@ -7,6 +7,7 @@ mod battles;
 mod credits;
 mod data;
 mod dava;
+mod decal;
 mod dvpl;
 mod filters;
 mod garage;
@@ -211,9 +212,65 @@ struct ArmorView {
     textured: bool,
     /// its camo, as a place in `Db::camos`
     camo: Option<usize>,
+    /// an attachment, in the same list
+    hung: Option<usize>,
+    /// what this tank can wear, and the search in it
+    wardrobe: Option<(usize, Wardrobe)>,
+    camo_search: String,
+    /// animated camos move
+    play: bool,
     look: Look,
     /// three Gun Marks on the barrel
     marks: bool,
+}
+
+/// Camos and attachments for one tank, as places in `Db::camos`.
+#[derive(Default)]
+struct Wardrobe {
+    /// (title, its camos)
+    groups: Vec<(&'static str, Vec<usize>)>,
+    /// (which camo, its picture under `Data`) for those without an icon
+    swatches: HashMap<usize, String>,
+    /// the ones that move
+    animated: std::collections::HashSet<usize>,
+}
+
+impl Wardrobe {
+    fn new(install: &std::path::Path, db: &data::Db, t: &data::Tank) -> Wardrobe {
+        use skins::{Grade, Kind};
+        let points = skins::attachment_points(install, t);
+        let mut w = Wardrobe::default();
+        let mut groups: [(&str, Vec<usize>); 6] =
+            [("Only for this tank", vec![]), ("Attachments", vec![]), ("Legendary", vec![]), ("Special", vec![]), ("Improved", vec![]), ("Standard", vec![])];
+        for (i, c) in db.camos.iter().enumerate().filter(|(_, c)| c.fits(t)) {
+            let group = match c.kind {
+                Kind::Skin => 0,
+                // nothing to hang it on
+                Kind::Attachment if !c.items(t).iter().any(|(at, _)| points.contains(at)) => continue,
+                Kind::Attachment => 1,
+                Kind::Pattern => {
+                    let Some(paint) = c.paint(t) else { continue };
+                    if paint.motion.is_some() {
+                        w.animated.insert(i);
+                    }
+                    match c.grade {
+                        Grade::Legendary => 2,
+                        Grade::Special => 3,
+                        Grade::Improved => 4,
+                        Grade::Standard => 5,
+                    }
+                }
+            };
+            if c.icon.is_empty()
+                && let Some(p) = c.swatch(t)
+            {
+                w.swatches.insert(i, p);
+            }
+            groups[group].1.push(i);
+        }
+        w.groups = groups.into_iter().filter(|g| !g.1.is_empty()).collect();
+        w
+    }
 }
 
 /// The textured tank in the armor view.
@@ -303,6 +360,10 @@ impl App {
                 textured: false,
                 marks: false,
                 camo: None,
+                hung: None,
+                wardrobe: None,
+                camo_search: String::new(),
+                play: true,
                 look: Look::default(),
             },
             voices: None,
@@ -351,6 +412,8 @@ impl App {
                     self.armor.raw.clear();
                     self.armor.drawn.clear();
                     self.armor.camo = None;
+                    self.armor.hung = None;
+                    self.armor.wardrobe = None;
                     self.armor.look = Look::default();
                     self.db = Some(db);
                     self.selected = None;
@@ -869,7 +932,8 @@ impl App {
                     kv(ui, "Sale price", format!("{} credits", thousands(t.price / 2.0)));
                 }
                 if let Some(xp) = t.research_xp {
-                    kv(ui, "Research XP", thousands(xp));
+                    let from = t.parent.filter(|_| t.parents.len() > 1).map(|p| format!(" from {}", db.tanks[p].name)).unwrap_or_default();
+                    kv(ui, "Research XP", format!("{}{from}", thousands(xp)));
                 }
                 let c = Credits::of(t);
                 kv(ui, "Credit coefficient", c.text()).on_hover_text(c.note());
@@ -881,42 +945,50 @@ impl App {
             // ------------------------------------------------ tech tree line
             if t.parent.is_some() || !t.children.is_empty() {
                 ui.add_space(4.0);
-                let line = db.research_line(i);
-                let xp: f64 = line.iter().filter_map(|j| db.tanks[*j].research_xp).sum();
-                let credits: f64 = line.iter().map(|j| db.tanks[*j].price).sum();
+                let routes = db.research_routes(i);
+                let many = routes.len() > 1;
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Tech tree");
-                    ui.label(
-                        RichText::new(format!("{} XP and {} credits from tier I", thousands(xp), thousands(credits))).weak(),
-                    );
+                    if many {
+                        ui.label(RichText::new(format!("{} ways to get here from tier I", routes.len())).weak());
+                    }
                     if !t.children.is_empty() {
-                        ui.label(RichText::new("•  leads to").weak());
+                        ui.label(RichText::new(if many { "•  leads to" } else { "leads to" }).weak());
                     }
                     for c in &t.children {
                         let ct = &db.tanks[*c];
-                        let label = format!("{} {} ({} XP)", roman(ct.tier), ct.name, thousands(ct.research_xp.unwrap_or(0.0)));
+                        // from this tank; it can cost something else from another one
+                        let label = format!("{} {} ({} XP)", roman(ct.tier), ct.name, thousands(db.xp_from(i, *c).unwrap_or(0.0)));
                         if ui.link(label).clicked() {
                             go_to = Some(*c);
                         }
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    for (n, j) in line.iter().enumerate() {
-                        let lt = &db.tanks[*j];
-                        if n > 0 {
-                            ui.label(RichText::new("›").weak());
+                const SHOWN: usize = 6;
+                for line in routes.iter().take(SHOWN) {
+                    let (xp, credits) = db.line_cost(line);
+                    ui.horizontal_wrapped(|ui| {
+                        for (n, j) in line.iter().enumerate() {
+                            let lt = &db.tanks[*j];
+                            if n > 0 {
+                                ui.label(RichText::new("›").weak());
+                            }
+                            let txt = format!("{} {}", roman(lt.tier), lt.name);
+                            let step = n.checked_sub(1).and_then(|k| db.xp_from(line[k], *j)).unwrap_or(0.0);
+                            let tip = format!("{} XP • {} credits", thousands(step), thousands(lt.price));
+                            if ui.selectable_label(*j == i, txt).on_hover_text(tip).clicked() && *j != i {
+                                go_to = Some(*j);
+                            }
                         }
-                        let txt = format!("{} {}", roman(lt.tier), lt.name);
-                        let tip = format!(
-                            "{} XP • {} credits",
-                            thousands(lt.research_xp.unwrap_or(0.0)),
-                            thousands(lt.price)
-                        );
-                        if ui.selectable_label(*j == i, txt).on_hover_text(tip).clicked() && *j != i {
-                            go_to = Some(*j);
+                        ui.label(RichText::new(format!("{} XP, {} credits", thousands(xp), thousands(credits))).weak());
+                        if many && xp <= db.line_cost(&routes[0]).0 {
+                            ui.label(RichText::new("least XP").color(garage::ORANGE));
                         }
-                    }
-                });
+                    });
+                }
+                if routes.len() > SHOWN {
+                    ui.weak(format!("and {} more, none of them cheaper", routes.len() - SHOWN));
+                }
             }
             ui.separator();
 
@@ -1148,6 +1220,7 @@ impl App {
         // ---- the textured model and its camos, when this install has them
         if av.cam_for != Some(i) {
             av.camo = None;
+            av.hung = None;
         }
         let there = match av.look.there {
             Some((tank, yes)) if tank == i => yes,
@@ -1532,8 +1605,20 @@ impl App {
             }
         }
 
+        // ---- everything this tank can wear, beside the painted model
+        if textured {
+            if av.wardrobe.as_ref().is_none_or(|w| w.0 != i) {
+                av.wardrobe = Some((i, Wardrobe::new(&install, db, t)));
+            }
+            let wide = (ui.available_width() * 0.42).min(300.0);
+            egui::Panel::right("wardrobe").frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() })).resizable(false).exact_size(wide).show(ui, |ui| {
+                let Some((_, w)) = &av.wardrobe else { return };
+                camo_list(ui, db, &mut self.icons, w, &mut av.camo, &mut av.hung, &mut av.camo_search, &mut av.play);
+            });
+        }
+
         // ---- modules and crew beside the model
-        if ui.available_width() > 820.0 {
+        if !textured && ui.available_width() > 820.0 {
             egui::Panel::right("internals").frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() })).resizable(false).exact_size(345.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| garage::internals(ui, db, t, self.loadout));
             });
@@ -1633,8 +1718,8 @@ impl App {
         }
         let ppp = ui.ctx().pixels_per_point() * if coarse { 0.5 } else { 1.0 };
 
-        // ---- camo buttons, in both views
-        if !camos.is_empty() {
+        // ---- camo buttons on the armor. The painted tank has its list
+        if !camos.is_empty() && !textured {
             const D: f32 = 52.0;
             let step = D + 8.0;
             let rows = (((rect.height() - 40.0) / step) as usize).max(1);
@@ -1664,14 +1749,13 @@ impl App {
         };
         if textured {
             let (gun, turret) = (self.loadout.gun, self.loadout.turret);
-            let camo = av.camo.and_then(|c| db.camos.get(c));
-            av.look.show(ui, rect, ppp, moving, av.cam.as_ref().unwrap(), &install, t, self.loadout, camo, av.marks, (gun_up.to_degrees(), turn), &format!("{i}:{turret}:{gun}:{:?}:{}", av.camo, av.marks));
+            let (camo, hung) = (av.camo.and_then(|c| db.camos.get(c)), av.hung.and_then(|c| db.camos.get(c)));
+            av.look.show(ui, rect, ppp, moving, av.cam.as_ref().unwrap(), &install, t, self.loadout, (camo, hung), av.marks, av.play, (gun_up.to_degrees(), turn), &format!("{i}:{turret}:{gun}:{:?}:{:?}:{}", av.camo, av.hung, av.marks));
             let p = ui.painter().with_clip_rect(rect);
             let name = camo.map(|c| &c.tank_name).filter(|n| !n.is_empty()).unwrap_or(&t.name);
             p.text(rect.min + egui::vec2(12.0, 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(26.0), Color32::WHITE);
             p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag the turret or gun to aim, anywhere else to rotate", egui::FontId::proportional(12.0), Color32::from_gray(130));
             show_aim(&p);
-            camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, true);
             return;
         }
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
@@ -1730,7 +1814,7 @@ impl App {
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
 
         show_aim(&p);
-        camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons, av.camo, false);
+        camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons);
 
         // ---- readout next to the mouse
         let (Some(pos), Some(frame)) = (resp.hover_pos(), &av.frame) else { return };
@@ -1826,17 +1910,18 @@ impl Look {
         install: &std::path::Path,
         t: &data::Tank,
         l: Loadout,
-        camo: Option<&skins::Camo>,
+        (camo, hung): (Option<&skins::Camo>, Option<&skins::Camo>),
         marks: bool,
+        play: bool,
         aim: (f32, f32),
         key: &str,
     ) {
         if self.key != key {
             self.key = key.to_string();
             let (tx, rx) = channel();
-            let (install, t, camo, ctx) = (install.to_path_buf(), t.clone(), camo.cloned(), ui.ctx().clone());
+            let (install, t, camo, hung, ctx) = (install.to_path_buf(), t.clone(), camo.cloned(), hung.cloned(), ui.ctx().clone());
             std::thread::spawn(move || {
-                let _ = tx.send(skins::load(&install, &t, l, camo.as_ref(), marks));
+                let _ = tx.send(skins::load(&install, &t, l, camo.as_ref(), hung.as_ref(), marks));
                 ctx.request_repaint();
             });
             self.loading = Some(rx);
@@ -1867,13 +1952,19 @@ impl Look {
                 self.posed = posed;
             }
             // once it stands still, twice as sharp each way, so edges come out smooth
-            let sharp = !moving && self.took < 0.080;
-            let k = ppp * if sharp { 2.0 } else { 1.0 };
+            let animated = play && m.paint.as_ref().is_some_and(|p| p.0.motion.is_some());
+            // 30 pictures a second
+            let time = if animated { (ui.input(|i| i.time) * 30.0).floor() / 30.0 } else { 0.0 };
+            if animated {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(15));
+            }
+            let sharp = !moving && !animated && self.took < 0.080;
+            let k = ppp * if sharp { 2.0 } else if animated && !moving && self.took > 0.030 { 0.6 } else { 1.0 };
             let (w, h) = (((rect.width() * k) as usize).clamp(1, 7680), ((rect.height() * k) as usize).clamp(1, 4320));
-            let drawn = format!("{}|{:.4} {:.4} {:.3} {:?}|{w}x{h}", self.posed, cam.yaw, cam.pitch, cam.dist, cam.target);
+            let drawn = format!("{}|{:.4} {:.4} {:.3} {:?}|{w}x{h}|{time:.3}", self.posed, cam.yaw, cam.pitch, cam.dist, cam.target);
             if drawn != self.drawn {
                 let began = std::time::Instant::now();
-                let image = paint::render(m, &self.tris, cam, w, h);
+                let image = paint::render(m, &self.tris, cam, w, h, time as f32);
                 let px = (w * h) as f32 / (rect.area() * ui.ctx().pixels_per_point().powi(2)).max(1.0);
                 self.took = began.elapsed().as_secs_f32() / px;
                 match &mut self.texture {
@@ -1881,7 +1972,7 @@ impl Look {
                     None => self.texture = Some(ui.ctx().load_texture("textured tank", image, egui::TextureOptions::LINEAR)),
                 }
                 self.drawn = drawn;
-                if !sharp {
+                if !sharp && !animated {
                     ui.ctx().request_repaint();
                 }
             }
@@ -1889,7 +1980,99 @@ impl Look {
         if let Some(tex) = &self.texture {
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
+        if let (Some(Ok(m)), true) = (&self.model, self.loading.is_none()) {
+            let bare = m.paint.is_none() || m.materials.iter().all(|m| m.cover.is_none());
+            let what = match (camo, hung) {
+                (Some(c), _) if c.kind == skins::Kind::Pattern && bare => "This camo's pictures aren't",
+                (_, Some(_)) if m.unhung => "This attachment's model isn't",
+                _ => return,
+            };
+            let at = rect.left_bottom() + egui::vec2(12.0, -10.0);
+            ui.painter().with_clip_rect(rect).text(at, egui::Align2::LEFT_BOTTOM, format!("{what} in your game folder, so it can't be shown."), egui::FontId::proportional(13.0), garage::ORANGE);
+        }
     }
+}
+
+/// The searchable list of camos and attachments. A click puts one on, another takes it off.
+#[allow(clippy::too_many_arguments)]
+fn camo_list(ui: &mut egui::Ui, db: &data::Db, icons: &mut Icons, w: &Wardrobe, camo: &mut Option<usize>, hung: &mut Option<usize>, typed: &mut String, play: &mut bool) {
+    const ROW: f32 = 46.0;
+    ui.label(RichText::new("CAMOS AND ATTACHMENTS").size(12.0).strong().color(Color32::WHITE));
+    ui.add(egui::TextEdit::singleline(typed).hint_text("Search camos…").desired_width(f32::INFINITY));
+    ui.horizontal(|ui| {
+        if ui.add_enabled(camo.is_some() || hung.is_some(), egui::Button::new("Take all off")).clicked() {
+            (*camo, *hung) = (None, None);
+        }
+        if camo.is_some_and(|c| w.animated.contains(&c)) {
+            ui.checkbox(play, "Play animation");
+        }
+    });
+    enum Row {
+        Title(&'static str, usize),
+        Camo(usize),
+    }
+    let mut rows = vec![];
+    if typed.trim().is_empty() {
+        for (title, list) in &w.groups {
+            rows.push(Row::Title(title, list.len()));
+            rows.extend(list.iter().map(|c| Row::Camo(*c)));
+        }
+    } else {
+        let mut found: Vec<_> = w.groups.iter().flat_map(|g| &g.1).filter_map(|&c| Some((search::score(typed, &db.camos[c].name, &db.camos[c].key)?, c))).collect();
+        found.sort_by_key(|f| f.0);
+        rows.extend(found.into_iter().map(|f| Row::Camo(f.1)));
+    }
+    if rows.is_empty() {
+        ui.weak("Nothing here fits this tank");
+    }
+    ui.spacing_mut().item_spacing.y = 2.0;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+        for row in &rows[range] {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+            let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+            let c = match row {
+                Row::Title(title, n) => {
+                    p.text(rect.left_bottom() + egui::vec2(0.0, -6.0), egui::Align2::LEFT_BOTTOM, format!("{title} ({n})"), egui::FontId::proportional(13.0), Color32::from_gray(160));
+                    continue;
+                }
+                Row::Camo(c) => *c,
+            };
+            let it = &db.camos[c];
+            let slot = if it.kind == skins::Kind::Attachment { &mut *hung } else { &mut *camo };
+            let on = *slot == Some(c);
+            if resp.clicked() {
+                *slot = (!on).then_some(c);
+            }
+            if on || resp.hovered() {
+                p.rect_filled(rect, 5.0, if on { Color32::from_rgb(92, 58, 12) } else { Color32::from_rgb(44, 50, 59) });
+            }
+            let square = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 3.0), egui::Vec2::splat(ROW - 6.0));
+            let pic = match w.swatches.get(&c) {
+                Some(path) => icons.pattern(ui.ctx(), path, square.width()),
+                None => icons.picture(ui.ctx(), &it.icon, square.width()),
+            };
+            match pic {
+                Some(tex) => {
+                    let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    p.add(egui::epaint::RectShape::filled(square, 5.0, Color32::WHITE).with_texture(tex.id(), whole));
+                }
+                None => {
+                    p.rect_filled(square, 5.0, Color32::from_rgb(38, 43, 51));
+                    p.text(square.center(), egui::Align2::CENTER_CENTER, it.name.chars().take(2).collect::<String>(), egui::FontId::proportional(13.0), Color32::from_gray(150));
+                }
+            }
+            let mut job = egui::text::LayoutJob::simple(it.name.clone(), egui::FontId::proportional(14.0), Color32::from_gray(if on { 255 } else { 215 }), rect.right() - square.right() - 16.0);
+            job.wrap.max_rows = if w.animated.contains(&c) { 1 } else { 2 };
+            let g = p.layout_job(job);
+            let mut at = egui::pos2(square.right() + 10.0, rect.center().y - g.size().y / 2.0);
+            if w.animated.contains(&c) {
+                at.y -= 8.0;
+                p.text(at + egui::vec2(0.0, 18.0), egui::Align2::LEFT_TOP, "animated", egui::FontId::proportional(12.0), Color32::from_rgb(120, 180, 235));
+            }
+            p.galley(at, g, Color32::WHITE);
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&it.name);
+        }
+    });
 }
 
 /// The direction from the camera through a point on screen, points per metre at
@@ -1904,8 +2087,8 @@ fn view_ray(cam: &raster::Camera, rect: egui::Rect, at: egui::Pos2) -> ([f32; 3]
     (normalize(add(fwd, add(scale(right, d.x), scale(up, -d.y)))), focal, right)
 }
 
-/// The round camo buttons: (where, which camo, hovered).
-fn camo_buttons(p: &egui::Painter, ctx: &egui::Context, icons: &mut Icons, camos: &[skins::Camo], buttons: &[(egui::Rect, Option<usize>, bool)], on: Option<usize>, lit: bool) {
+/// The round camo buttons on the armor: (where, which camo, hovered).
+fn camo_buttons(p: &egui::Painter, ctx: &egui::Context, icons: &mut Icons, camos: &[skins::Camo], buttons: &[(egui::Rect, Option<usize>, bool)]) {
     for &(r, c, hovered) in buttons {
         let round = r.width() / 2.0;
         p.circle_filled(r.center(), round, if hovered { Color32::from_rgb(58, 64, 74) } else { Color32::from_rgb(38, 43, 51) });
@@ -1921,7 +2104,7 @@ fn camo_buttons(p: &egui::Painter, ctx: &egui::Context, icons: &mut Icons, camos
                 p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), Color32::from_gray(210));
             }
         }
-        let line = if lit && c == on { egui::Stroke::new(2.5, garage::ORANGE) } else { egui::Stroke::new(1.0, Color32::from_gray(if hovered { 150 } else { 80 })) };
+        let line = egui::Stroke::new(1.0, Color32::from_gray(if hovered { 150 } else { 80 }));
         p.circle_stroke(r.center(), round, line);
     }
 }

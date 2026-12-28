@@ -354,9 +354,12 @@ pub struct Tank {
     pub tags: Vec<String>,
     pub price: f64,
     pub price_gold: bool,
-    /// XP to research this tank from its parent in the tech tree
+    /// XP to research this tank from `parent`
     pub research_xp: Option<f64>,
+    /// the tank before it on the cheapest route from tier I
     pub parent: Option<usize>,
+    /// every tank that leads to it, and the XP it costs from there
+    pub parents: Vec<(usize, f64)>,
     pub children: Vec<usize>,
     unlock_targets: Vec<(String, f64)>,
     pub crew: Vec<String>,
@@ -633,7 +636,46 @@ pub struct Db {
 }
 
 impl Db {
-    /// Tanks from tier I up to `i` along the research line.
+    /// XP to get tank `c` from tank `p`.
+    pub fn xp_from(&self, p: usize, c: usize) -> Option<f64> {
+        self.tanks[c].parents.iter().find(|e| e.0 == p).map(|e| e.1)
+    }
+
+    /// XP and credits a research line costs.
+    pub fn line_cost(&self, line: &[usize]) -> (f64, f64) {
+        let xp = line.windows(2).filter_map(|w| self.xp_from(w[0], w[1])).sum();
+        (xp, line.iter().map(|j| self.tanks[*j].price).sum())
+    }
+
+    /// Every way from tier I up to `i`, the least XP first.
+    pub fn research_routes(&self, i: usize) -> Vec<Vec<usize>> {
+        // enough for any real tank, and safe if the files ever go in circles
+        const MOST: usize = 64;
+        let (mut out, mut open) = (vec![], vec![vec![i]]);
+        while let Some(line) = open.pop() {
+            let before: Vec<usize> = self.leads(line[line.len() - 1]).filter(|p| !line.contains(p)).collect();
+            if before.is_empty() || line.len() > 12 {
+                out.push(line.into_iter().rev().collect::<Vec<_>>());
+                continue;
+            }
+            for p in before {
+                if open.len() + out.len() < MOST {
+                    open.push(line.iter().copied().chain([p]).collect());
+                }
+            }
+        }
+        out.sort_by(|a, b| self.line_cost(a).0.total_cmp(&self.line_cost(b).0));
+        out
+    }
+
+    /// The tanks you can research `i` from. Ones no longer in the game only count
+    /// when there is nothing else.
+    fn leads(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        leads(&self.tanks, i).map(|e| e.0)
+    }
+
+    /// Tanks from tier I up to `i` along the cheapest research line.
+    #[cfg(test)]
     pub fn research_line(&self, i: usize) -> Vec<usize> {
         let mut line = vec![i];
         let mut cur = i;
@@ -875,16 +917,30 @@ fn link_tech_tree(tanks: &mut [Tank]) {
         if !tanks[p].children.contains(&c) {
             tanks[p].children.push(c);
         }
-        // keep the lowest-tier parent as the main line
-        let replace = match tanks[c].parent {
-            None => true,
-            Some(old) => tanks[p].tier < tanks[old].tier,
-        };
-        if replace {
-            tanks[c].parent = Some(p);
-            tanks[c].research_xp = Some(xp);
+        if p != c && !tanks[c].parents.iter().any(|e| e.0 == p) {
+            tanks[c].parents.push((p, xp));
         }
     }
+    // the least XP from tier I. One round settles one more tier
+    let mut total: Vec<f64> = tanks.iter().map(|t| if t.parents.is_empty() { 0.0 } else { f64::INFINITY }).collect();
+    for _ in 0..12 {
+        for c in 0..tanks.len() {
+            let best = leads(tanks, c).map(|(p, xp)| (total[p] + xp, p, xp)).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((sum, p, xp)) = best
+                && sum < total[c]
+            {
+                total[c] = sum;
+                tanks[c].parent = Some(p);
+                tanks[c].research_xp = Some(xp);
+            }
+        }
+    }
+}
+
+fn leads(tanks: &[Tank], i: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+    let all = &tanks[i].parents;
+    let gone = all.iter().all(|e| tanks[e.0].hidden);
+    all.iter().copied().filter(move |e| gone || !tanks[e.0].hidden)
 }
 
 fn load_nation(nation: &str, dir: &Path, strings: &Strings) -> (Vec<Tank>, Vec<String>) {
@@ -1261,6 +1317,7 @@ fn parse_tank(nation: &str, key: &str, entry: Node, root: Node, ctx: &Ctx) -> Op
         price_gold,
         research_xp: None,
         parent: None,
+        parents: vec![],
         children: vec![],
         unlock_targets,
         crew,
@@ -1307,6 +1364,25 @@ pub fn roman(n: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tiger II can be had from Panther I or Tiger I, for different XP.
+    #[test]
+    fn research_from_each_parent() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = load(std::path::Path::new(&p)).unwrap();
+        let named = |n: &str| db.tanks.iter().position(|t| t.name == n).unwrap();
+        let (king, tiger, panther) = (named("Tiger II"), named("Tiger I"), named("Panther I"));
+        assert_eq!((db.xp_from(tiger, king), db.xp_from(panther, king)), (Some(78000.0), Some(108000.0)));
+        for i in 0..db.tanks.len() {
+            let routes = db.research_routes(i);
+            let cost = |r: &Vec<usize>| db.line_cost(r).0;
+            assert!(!routes.is_empty() && routes.iter().all(|r| r.last() == Some(&i)));
+            assert!(routes.windows(2).all(|w| cost(&w[0]) <= cost(&w[1])));
+            // the one the rest of the app uses is as cheap as it gets
+            assert_eq!(cost(&db.research_line(i)), cost(&routes[0]), "{}", db.tanks[i].name);
+        }
+    }
+
 
     /// Runs against a real install: `BLITZ_PATH=... cargo test -- --nocapture`
     /// Dragged guns stop where the game's own limits are.

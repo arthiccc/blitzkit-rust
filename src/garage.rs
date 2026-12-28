@@ -679,6 +679,41 @@ pub fn internals(ui: &mut Ui, db: &Db, t: &Tank, l: Loadout) {
     ui.add(egui::Label::new(RichText::new("Chance = damage chance for a shell that passes through it. Where each one sits isn't in the game's files, so they can't be drawn on the model.").size(12.0).weak()).wrap());
     ui.add_space(6.0);
     ui.hyperlink_to("Module locations on WoTInspector", "https://armor.wotinspector.com/").on_hover_text("Opens in your browser. Their own data, not from the game's files. Search for the tank there.");
+    ui.hyperlink_to("Module view on BlitzKit", blitzkit_page(db, t)).on_hover_text("Opens in your browser. Open Modules there. Their positions come from Reforged, so tanks it didn't have get a sign instead.");
+}
+
+/// The tank's page on BlitzKit, or their list when two tanks share its name.
+fn blitzkit_page(db: &Db, t: &Tank) -> String {
+    let slug = slug(&t.name);
+    let alone = db.tanks.iter().filter(|o| self::slug(&o.name) == slug).count() == 1;
+    if alone && !slug.is_empty() { format!("https://blitzkit.app/tanks/{slug}/") } else { "https://blitzkit.app/tanks/".into() }
+}
+
+/// "Bat.-Châtillon 25 t" -> "bat-chatillon-25-t", "" when a letter isn't known.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        let plain = match c {
+            'a'..='z' | '0'..='9' => c,
+            'à'..='å' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'è'..='ë' | 'ę' | 'ě' => 'e',
+            'ì'..='ï' => 'i',
+            'ł' => 'l',
+            'ñ' | 'ń' => 'n',
+            'ò'..='ö' | 'ø' => 'o',
+            'ś' | 'š' => 's',
+            'ù'..='ü' | 'ů' => 'u',
+            'ý' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            c if c.is_ascii() || c.is_whitespace() => '-',
+            _ => return String::new(),
+        };
+        if plain != '-' || !(out.is_empty() || out.ends_with('-')) {
+            out.push(plain);
+        }
+    }
+    out.trim_end_matches('-').to_string()
 }
 
 /// Dark garage colours for the whole app.

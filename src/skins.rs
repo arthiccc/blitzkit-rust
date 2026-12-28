@@ -1,4 +1,5 @@
-//! The tank as the game draws it, with its legendary camos.
+//! The tank as the game draws it, with its camos and attachments. Regular camos are
+//! a pattern over the tank's paint, see `decal`.
 //!
 //! A legendary camo is up to three things: other textures for the tank (a named
 //! "config" inside the model file), extra models on its attachment points, and stock
@@ -11,13 +12,86 @@ use std::path::{Path, PathBuf};
 
 use crate::armor::Part;
 use crate::dava::{self, PolygonGroup, Value};
+use crate::decal::{self, Measure, Paint, Settings};
 use crate::data::{Loadout, Strings, Tank, vehicles_dir};
 use crate::dvpl;
 use crate::texture::{self, Texture};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// a whole look for one tank
+    Skin,
+    /// a pattern for many tanks
+    Pattern,
+    /// things to hang on the tank, over any camo
+    Attachment,
+}
+
+/// The game's four grades, rarest last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    Standard,
+    Improved,
+    Special,
+    Legendary,
+}
+
+/// Which tanks can have a camo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filter {
+    include: Vec<Rule>,
+    exclude: Vec<Rule>,
+}
+
+/// Everything it lists has to fit.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Rule {
+    nations: Vec<String>,
+    names: Vec<String>,
+    tags: Vec<String>,
+    tiers: (u32, u32),
+}
+
+impl Rule {
+    fn read(n: roxmltree::Node) -> Rule {
+        let words = |tag: &str| -> Vec<String> {
+            n.descendants().filter(|c| c.has_tag_name(tag)).filter_map(|c| c.text()).flat_map(str::split_whitespace).map(String::from).collect()
+        };
+        let tier = |tag: &str, none: u32| words(tag).first().and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(none);
+        Rule { nations: words("nations"), names: words("name"), tags: words("tags"), tiers: (tier("minLevel", 0), tier("maxLevel", u32::MAX)) }
+    }
+
+    fn fits(&self, t: &Tank) -> bool {
+        (self.nations.is_empty() || self.nations.contains(&t.nation))
+            && (self.names.is_empty() || self.names.iter().any(|n| n.split_once(':') == Some((&t.nation, &t.key))))
+            && self.tags.iter().all(|x| t.tags.contains(x))
+            && (self.tiers.0..=self.tiers.1).contains(&t.tier)
+    }
+}
+
+impl Filter {
+    fn read(camo: roxmltree::Node) -> Filter {
+        let rules = |tag: &str| camo.descendants().filter(|n| n.has_tag_name(tag)).map(Rule::read).collect();
+        Filter { include: rules("include"), exclude: rules("exclude") }
+    }
+
+    fn fits(&self, t: &Tank) -> bool {
+        !self.exclude.iter().any(|r| r.fits(t)) && (self.include.is_empty() || self.include.iter().any(|r| r.fits(t)))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Camo {
-    /// "usa:A116_XM551"
+    pub kind: Kind,
+    pub grade: Grade,
+    filter: Filter,
+    /// a pattern's or attachment's settings, which can differ per tank
+    settings: Settings,
+    /// attachment name -> model path under `Data`
+    models: HashMap<String, String>,
+    /// what the files call it
+    pub key: String,
+    /// "usa:A116_XM551" for skins, "" for the others
     pub tank: String,
     pub name: String,
     /// what the game calls the tank with it on, "" when it keeps its name
@@ -32,51 +106,135 @@ pub struct Camo {
     pub marks: HashMap<String, Mark>,
 }
 
+impl Camo {
+    pub fn fits(&self, t: &Tank) -> bool {
+        match self.kind {
+            Kind::Skin => self.tank.split_once(':') == Some((&t.nation, &t.key)),
+            _ => self.filter.fits(t),
+        }
+    }
+
+    /// The pattern on this tank.
+    pub fn paint(&self, t: &Tank) -> Option<Paint> {
+        (self.kind == Kind::Pattern).then(|| Paint::new(&self.settings, &t.nation, &t.key)).flatten()
+    }
+
+    /// The pattern's picture under `Data`, for camos without an icon.
+    pub fn swatch(&self, t: &Tank) -> Option<String> {
+        Some(format!("{PATTERNS}/{}", self.paint(t)?.pictures(decal::HULL).last()?))
+    }
+
+    /// (attachment point, model path under `Data`) on this tank.
+    pub fn items(&self, t: &Tank) -> Vec<(String, String)> {
+        if self.kind != Kind::Attachment {
+            return self.items.clone();
+        }
+        // a tank's own list replaces its nation's, and that one the usual one
+        let own = format!("{}/{}", t.nation, t.key);
+        for who in [&own, &t.nation, ""] {
+            let list = self.settings.iter().filter(|s| s.0 == who).filter_map(|(_, k, v)| Some((k.strip_prefix("customEntities/")?.strip_suffix("/item")?, v)));
+            let list: Vec<_> = list.map(|(at, item)| (at.to_string(), self.models.get(item).cloned())).collect();
+            if !list.is_empty() {
+                return list.into_iter().filter_map(|(at, m)| Some((at, m?))).collect();
+            }
+        }
+        vec![]
+    }
+}
+
+const PATTERNS: &str = "3d/Tanks/Camouflages";
+
 fn res(path: &str) -> String {
     path.trim_start_matches("~res:").trim_start_matches('/').to_string()
 }
 
 // some of these don't hide you at all. they are just clothes. drip is not concealment.
-/// Every camo made for one tank only, in the game's order.
+/// Every camo and attachment, in the game's order.
 pub fn camos(install: &Path, strings: &Strings) -> Vec<Camo> {
     let data = install.join("Data");
     let read = |p: PathBuf| dvpl::read_string(&p).unwrap_or_default();
     let xml = read(vehicles_dir(install).join("common").join("camouflages.xml.dvpl"));
-    let looks = parse_looks(&read(data.join("camouflages.yaml.dvpl")));
+    let yaml = read(data.join("camouflages.yaml.dvpl"));
+    let (looks, mut settings) = (parse_looks(&yaml), decal::parse(&yaml));
     let items = parse_items(&read(data.join("3d").join("Customization.yaml.dvpl")));
     let Ok(doc) = roxmltree::Document::parse(&xml) else { return vec![] };
     let mut out: Vec<Camo> = vec![];
     for c in doc.descendants().filter(|n| n.children().any(|c| c.has_tag_name("vehicleFilter"))) {
         let text = |tag: &str| c.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()).unwrap_or("").trim();
-        // things to hang on any tank are a different list
-        if text("kind") == "customization" || text("kind") == "voiceover" {
+        if text("kind") == "voiceover" {
             continue;
         }
-        let mut tanks = c.descendants().filter(|n| n.has_tag_name("vehicle") && n.parent().is_some_and(|p| p.has_tag_name("include")));
-        let (Some(tank), None) = (tanks.next(), tanks.next()) else { continue };
-        let Some(tank) = tank.children().find(|n| n.has_tag_name("name")).and_then(|n| n.text()) else { continue };
-        let tank = tank.trim().to_string();
         let key = c.tag_name().name();
         let Some(look) = looks.get(key) else { continue };
-        let preset = look.preset.clone().or_else(|| look.presets.get(&tank.replace(':', "/")).cloned());
-        let parts: Vec<_> = look.items.iter().filter_map(|(at, item)| Some((at.clone(), items.get(item)?.clone()))).collect();
-        if preset.is_none() && parts.is_empty() {
-            continue;
-        }
-        let marks = look.tank_marks.get(&tank.replace(':', "/")).unwrap_or(&look.marks).clone();
+        let grade = match text("group") {
+            "legendary" => Grade::Legendary,
+            "special" => Grade::Special,
+            "improved" => Grade::Improved,
+            _ => Grade::Standard,
+        };
         let find = |k: &str| strings.find(k).or_else(|| strings.find(k.trim_start_matches('#')));
         let plain = |n: String| n.replace("%(camo_num)", "").trim().to_string();
         let tank_name = [&look.short, &look.long].into_iter().find_map(|k| find(k)).map(plain).unwrap_or_default();
-        let name = find(text("userString"))
-            .map(plain)
-            .filter(|n| !n.is_empty())
-            .or_else(|| (!tank_name.is_empty()).then(|| tank_name.clone()))
-            .unwrap_or_else(|| "No name in the game files".into());
-        // numbered copies of one camo look the same
-        if out.iter().any(|o| o.tank == tank && o.name == name && o.preset == preset) {
+        let name = find(text("userString")).map(plain).filter(|n| !n.is_empty()).or_else(|| (!tank_name.is_empty()).then(|| tank_name.clone()));
+        let icon = res(text("icon")).trim_end_matches(".txt").to_string();
+
+        let tanks: Vec<String> = c
+            .descendants()
+            .filter(|n| n.has_tag_name("name") && n.ancestors().any(|p| p.has_tag_name("include")))
+            .filter_map(|n| n.text())
+            .flat_map(str::split_whitespace)
+            .map(String::from)
+            .collect();
+        let hangs = text("kind") == "customization";
+        let mut skin = false;
+        for tank in tanks.iter().filter(|_| !hangs) {
+            let own = tank.replace(':', "/");
+            // for more than one tank, each has its own
+            let preset = look.preset.clone().filter(|_| tanks.len() == 1).or_else(|| look.presets.get(&own).cloned());
+            let parts: Vec<_> = look.items.iter().filter(|_| tanks.len() == 1).filter_map(|(at, item)| Some((at.clone(), items.get(item)?.clone()))).collect();
+            if preset.is_none() && parts.is_empty() {
+                continue;
+            }
+            skin = true;
+            let name = name.clone().unwrap_or_else(|| "No name in the game files".into());
+            // numbered copies of one camo look the same
+            if out.iter().any(|o| o.tank == *tank && o.name == name && o.preset == preset) {
+                continue;
+            }
+            let marks = look.tank_marks.get(&own).unwrap_or(&look.marks).clone();
+            out.push(Camo {
+                kind: Kind::Skin,
+                key: key.to_string(),
+                grade,
+                filter: Filter::default(),
+                settings: vec![],
+                models: HashMap::new(),
+                tank: tank.clone(),
+                name,
+                tank_name: tank_name.clone(),
+                icon: icon.clone(),
+                preset,
+                items: parts,
+                marks,
+            });
+        }
+        if skin {
             continue;
         }
-        out.push(Camo { tank, name, tank_name, icon: res(text("icon")).trim_end_matches(".txt").to_string(), preset, items: parts, marks });
+        let settings = settings.remove(key).unwrap_or_default();
+        let kind = if hangs { Kind::Attachment } else { Kind::Pattern };
+        let used: HashMap<String, String> = settings
+            .iter()
+            .filter(|(_, k, _)| hangs && k.starts_with("customEntities/") && k.ends_with("/item"))
+            .filter_map(|(_, _, item)| Some((item.clone(), items.get(item)?.clone())))
+            .collect();
+        let something = if hangs { !used.is_empty() } else { settings.iter().any(|x| x.1 == "texture") };
+        if !something {
+            continue;
+        }
+        // "battlepass_ny21_gold" -> "battlepass ny21 gold"
+        let name = name.unwrap_or_else(|| key.replace(['_', '-'], " "));
+        out.push(Camo { kind, key: key.to_string(), grade, filter: Filter::read(c), settings, models: used, tank: String::new(), name, tank_name: String::new(), icon, preset: None, items: vec![], marks: look.marks.clone() });
     }
     out
 }
@@ -160,6 +318,8 @@ pub struct Tri {
     pub c: [Corner; 3],
     /// which part it moves with
     pub part: Part,
+    /// which part's pattern it wears, see `decal`
+    pub slot: u8,
     pub material: u16,
 }
 
@@ -170,12 +330,28 @@ pub struct Material {
     pub cutoff: Option<f32>,
     /// glass
     pub blend: bool,
+    /// where a regular camo goes
+    pub cover: Option<Cover>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Cover {
+    /// the picture that says where, in its red
+    pub texture: usize,
+    /// and in its alpha
+    pub alpha: bool,
+    /// metres the tank's own picture covers
+    pub size: f32,
 }
 
 pub struct Model {
     pub tris: Vec<Tri>,
     pub materials: Vec<Material>,
     pub textures: Vec<Texture>,
+    /// a regular camo, and its picture for each part
+    pub paint: Option<(Paint, [usize; 5])>,
+    /// an attachment's or skin's extra model is missing
+    pub unhung: bool,
     /// what couldn't be loaded
     pub missing: Vec<String>,
 }
@@ -205,23 +381,39 @@ pub fn available(install: &Path, t: &Tank) -> bool {
     model_path(install, t).is_ok_and(|p| with(&p, ".sc2.dvpl").is_file())
 }
 
-/// `marks` puts three Gun Marks on the barrel.
-pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>, marks: bool) -> Result<Model, String> {
+/// Where things can be attached to a tank.
+pub fn attachment_points(install: &Path, t: &Tank) -> Vec<String> {
+    fn walk(e: &Value, out: &mut Vec<String>) {
+        out.extend(components(e).into_iter().filter(|c| matches!(kind(c), "NewSlotComponent" | "SlotComponent")).flat_map(slots).map(|s| s.0));
+        for c in e.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[]) {
+            walk(c, out);
+        }
+    }
+    let mut out = vec![];
+    let file = model_path(install, t).and_then(|p| dvpl::read(&with(&p, ".sc2.dvpl"))).and_then(|b| dava::read_sc2(&b));
+    for e in file.iter().flat_map(|f| f.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[])) {
+        walk(e, &mut out);
+    }
+    out
+}
+
+/// `hung` is an attachment, over the camo. `marks` puts three Gun Marks on the barrel.
+pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>, hung: Option<&Camo>, marks: bool) -> Result<Model, String> {
     let (turret, gun) = t.turrets.get(l.turret).and_then(|x| Some((x, x.guns.get(l.gun)?))).ok_or("no such gun")?;
     let (turret, gun) = (format!("turret_{:02}", turret.model_id), format!("gun_{:02}", gun.model_id));
     let mask = format!("{gun}_mask");
     let which = |name: &str| match name {
-        "hull" => Some(Part::Hull),
-        n if n == turret => Some(Part::Turret),
-        n if n == gun => Some(Part::Barrel),
-        n if n == mask => Some(Part::Gun),
-        n if n.starts_with("chassis_wheel_") || (n.starts_with("chassis_track_") && !n.starts_with("chassis_track_crash")) => Some(Part::Hull),
+        "hull" => Some((Part::Hull, decal::HULL)),
+        n if n == turret => Some((Part::Turret, decal::TURRET)),
+        n if n == gun => Some((Part::Barrel, decal::GUN)),
+        n if n == mask => Some((Part::Gun, decal::MANTLET)),
+        n if n.starts_with("chassis_wheel_") || (n.starts_with("chassis_track_") && !n.starts_with("chassis_track_crash")) => Some((Part::Hull, decal::RUNNING_GEAR)),
         _ => None,
     };
     let preset = camo.and_then(|c| c.preset.as_deref());
-    let items = camo.map(|c| &c.items[..]).unwrap_or_default();
-    let mut b = Builder { model: Model { tris: vec![], materials: vec![], textures: vec![], missing: vec![] }, paths: vec![], wanted: vec![] };
-    b.scene(&model_path(install, t)?, preset, items, None, Chain::default(), &which)?;
+    let items: Vec<_> = [camo, hung].into_iter().flatten().flat_map(|c| c.items(t)).collect();
+    let mut b = Builder { model: Model { tris: vec![], materials: vec![], textures: vec![], paint: None, unhung: false, missing: vec![] }, paths: vec![], wanted: vec![] };
+    b.scene(&model_path(install, t)?, preset, &items, None, Chain::default(), &which)?;
 
     let own = b.model.tris.len();
 
@@ -235,6 +427,7 @@ pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>, marks: bo
         let full = path.trim_end_matches(".sc2").split('/').fold(install.join("Data"), |p, x| p.join(x));
         if let Err(e) = b.scene(&full, preset, &[], Some(part), place, &|_| None) {
             b.model.missing.push(e);
+            b.model.unhung = true;
         }
     }
     if b.model.tris.is_empty() {
@@ -243,6 +436,20 @@ pub fn load(install: &Path, t: &Tank, l: Loadout, camo: Option<&Camo>, marks: bo
 
     if marks && let Some((mark, art)) = mark(install, t, &gun, camo) {
         b.marks(install, &mark, &art, own)?;
+    }
+
+    if let Some(paint) = camo.and_then(|c| c.paint(t)) {
+        let mut at = [None; 5];
+        for (part, at) in at.iter_mut().enumerate() {
+            let files = paint.pictures(part).into_iter().map(|p| format!("{PATTERNS}/{p}.tex").split('/').fold(install.join("Data"), |p, x| p.join(x)));
+            *at = files.clone().find(|f| exists(f)).map(|f| b.path(f));
+            if at.is_none() {
+                b.model.missing.extend(files.take(1).map(|f| f.display().to_string()));
+            }
+        }
+        if let [Some(a), c, d, e, f] = at {
+            b.model.paint = Some((paint, [a, c.unwrap_or(a), d.unwrap_or(a), e.unwrap_or(a), f.unwrap_or(a)]));
+        }
     }
 
     // big pictures, so two at a time
@@ -332,19 +539,29 @@ struct Scene<'a> {
     materials: HashMap<u64, u16>,
     states: HashMap<*const Value, Option<String>>,
     items: &'a [(String, String)],
-    which: &'a dyn Fn(&str) -> Option<Part>,
+    which: &'a dyn Fn(&str) -> Option<(Part, usize)>,
     /// it's an extra model, not the tank
     extra: bool,
 }
 
 impl Builder {
+    /// The place of a picture in the list. The game mixes upper and lower case, so one
+    /// can go by two names.
+    fn path(&mut self, file: PathBuf) -> usize {
+        let same = |p: &PathBuf| p.to_string_lossy().eq_ignore_ascii_case(&file.to_string_lossy());
+        self.paths.iter().position(same).unwrap_or_else(|| {
+            self.paths.push(file);
+            self.paths.len() - 1
+        })
+    }
+
     /// Three Gun Marks on the barrel. The first `own` triangles are the tank's, the rest hang on it.
     fn marks(&mut self, install: &Path, m: &Mark, art: &Art, own: usize) -> Result<(), String> {
         // their model is one flat triangle; only its material is of use
         let path = art.scene.trim_end_matches(".sc2").split('/').fold(install.join("Data"), |p, x| p.join(x));
         let file = with(&path, ".sc2.dvpl");
         let sc2 = dava::read_sc2(&dvpl::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)?;
-        let Some(&material) = self.materials(&sc2, path.parent().unwrap_or(&path), None).values().next() else { return Ok(()) };
+        let Some(&material) = self.materials(&sc2, path.parent().unwrap_or(&path), None, &HashMap::new()).values().next() else { return Ok(()) };
 
         let solid = |t: &&Tri| !self.model.materials[t.material as usize].blend;
         let of = |part: Part| self.model.tris[..own].iter().filter(solid).filter(move |t| t.part == part);
@@ -407,8 +624,8 @@ impl Builder {
                     for j in 0..steps {
                         let at = |a: usize, b: usize| grid[a * (steps + 1) + b];
                         if let (Some(a), Some(b), Some(c), Some(d)) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) {
-                            self.model.tris.push(Tri { c: [a, b, c], part: Part::Barrel, material });
-                            self.model.tris.push(Tri { c: [a, c, d], part: Part::Barrel, material });
+                            self.model.tris.push(Tri { c: [a, b, c], part: Part::Barrel, slot: decal::GUN as u8, material });
+                            self.model.tris.push(Tri { c: [a, c, d], part: Part::Barrel, slot: decal::GUN as u8, material });
                         }
                     }
                 }
@@ -425,7 +642,7 @@ impl Builder {
         items: &[(String, String)],
         part: Option<Part>,
         at: Chain,
-        which: &dyn Fn(&str) -> Option<Part>,
+        which: &dyn Fn(&str) -> Option<(Part, usize)>,
     ) -> Result<(), String> {
         let file = |ext: &str| {
             let p = with(path, ext);
@@ -433,17 +650,18 @@ impl Builder {
         };
         let sc2 = dava::read_sc2(&file(".sc2.dvpl")?)?;
         let scg = dava::read_scg(&file(".scg.dvpl")?)?;
-        let materials = self.materials(&sc2, path.parent().unwrap_or(path), preset);
+        let sizes = if part.is_none() { sizes(&sc2, &scg) } else { HashMap::new() };
+        let materials = self.materials(&sc2, path.parent().unwrap_or(path), preset, &sizes);
         let root = sc2.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[]);
         let states = states(&sc2, root, preset, items);
         let s = Scene { scg, materials, states, items, which, extra: part.is_some() };
         for e in root {
-            self.entity(e, &s, part, &at);
+            self.entity(e, &s, part.map(|p| (p, decal::RUNNING_GEAR)), &at);
         }
         Ok(())
     }
 
-    fn entity(&mut self, e: &Value, s: &Scene, part: Option<Part>, at: &Chain) {
+    fn entity(&mut self, e: &Value, s: &Scene, part: Option<(Part, usize)>, at: &Chain) {
         let name = text(e, "name");
         let part = part.or_else(|| (s.which)(&name.to_lowercase()));
         let list = components(e);
@@ -463,7 +681,7 @@ impl Builder {
                     "NewSlotComponent" | "SlotComponent" => {
                         for (slot, place) in slots(c) {
                             for (_, item) in s.items.iter().filter(|i| i.0 == slot) {
-                                self.wanted.push((item.clone(), part, here.then(place)));
+                                self.wanted.push((item.clone(), part.0, here.then(place)));
                             }
                         }
                     }
@@ -485,7 +703,7 @@ impl Builder {
         }
     }
 
-    fn mesh(&mut self, c: &Value, s: &Scene, part: Part, at: &Chain) {
+    fn mesh(&mut self, c: &Value, s: &Scene, (part, slot): (Part, usize), at: &Chain) {
         let Some(ro) = c.get("rc.renderObj") else { return };
         let count = ro.get("ro.batchCount").and_then(Value::as_i64).unwrap_or(0).clamp(0, 256);
         for i in 0..count {
@@ -510,14 +728,14 @@ impl Builder {
             for t in g.indices.chunks_exact(3) {
                 let get = |k: usize| corners.get(t[k] as usize).copied();
                 if let (Some(a), Some(b), Some(c)) = (get(0), get(1), get(2)) {
-                    self.model.tris.push(Tri { c: [a, b, c], part, material });
+                    self.model.tris.push(Tri { c: [a, b, c], part, slot: slot as u8, material });
                 }
             }
         }
     }
 
     /// Material id in the file -> index in the model. Ones without a picture (shadows) are left out.
-    fn materials(&mut self, sc2: &Value, dir: &Path, preset: Option<&str>) -> HashMap<u64, u16> {
+    fn materials(&mut self, sc2: &Value, dir: &Path, preset: Option<&str>, sizes: &HashMap<u64, f32>) -> HashMap<u64, u16> {
         let mut out = HashMap::new();
         let mut parents = vec![];
         for n in sc2.get("#dataNodes").and_then(Value::as_array).unwrap_or(&[]) {
@@ -547,14 +765,14 @@ impl Builder {
                 continue;
             }
             let threshold = field("properties").and_then(|p| p.get("alphatestThreshold")?.as_bytes()?.last_chunk::<4>().copied()).map(f32::from_le_bytes);
-            let file = file.split('/').fold(dir.to_path_buf(), |p, x| if x == ".." { p.parent().map(Path::to_path_buf).unwrap_or(p) } else { p.join(x) });
-            // the game mixes upper and lower case, so one picture can go by two names
-            let same = |p: &PathBuf| p.to_string_lossy().eq_ignore_ascii_case(&file.to_string_lossy());
-            let texture = self.paths.iter().position(same).unwrap_or_else(|| {
-                self.paths.push(file.clone());
-                self.paths.len() - 1
+            let whole = |f: &str| f.split('/').fold(dir.to_path_buf(), |p, x| if x == ".." { p.parent().map(Path::to_path_buf).unwrap_or(p) } else { p.join(x) });
+            let texture = self.path(whole(file));
+            // only what has an old-style cover is painted at all, but the new one is what counts
+            let cover = sizes.get(&id).filter(|_| t.get("decalmask").is_some()).and_then(|size| {
+                let (file, alpha) = [("maskMap", true), ("decalmask", false)].into_iter().map(|(k, a)| (whole(text(t, k)), a)).find(|(f, _)| exists(f))?;
+                Some(Cover { texture: self.path(file), alpha, size: *size })
             });
-            let m = Material { texture, cutoff: on("AlphaTest").then(|| threshold.unwrap_or(0.5)), blend: on("AlphaBlend") };
+            let m = Material { texture, cutoff: on("AlphaTest").then(|| threshold.unwrap_or(0.5)), blend: on("AlphaBlend"), cover };
             let at = self.model.materials.iter().position(|o| *o == m).unwrap_or_else(|| {
                 self.model.materials.push(m);
                 self.model.materials.len() - 1
@@ -571,6 +789,70 @@ impl Builder {
         }
         out
     }
+}
+
+/// How many metres each material's picture covers, so a pattern is the same size on
+/// every tank. Measured on a simpler version of the model, like the game does.
+fn sizes(sc2: &Value, scg: &HashMap<u64, PolygonGroup>) -> HashMap<u64, f32> {
+    const LOD: i64 = 2;
+    let nodes = sc2.get("#dataNodes").and_then(Value::as_array).unwrap_or(&[]);
+    let id = |n: &Value, k: &str| n.get(k).and_then(Value::as_u64);
+    let parents: HashMap<u64, u64> = nodes.iter().filter_map(|n| Some((id(n, "#id")?, id(n, "parentMaterialKey")?))).collect();
+    let mut out: HashMap<u64, f32> = nodes.iter().filter_map(|n| Some((id(n, "#id")?, 1.0))).collect();
+
+    fn walk<'a>(e: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
+        out.extend(components(e).into_iter().filter(|c| kind(c) == "RenderComponent").map(|c| (text(e, "name"), c)));
+        for c in e.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[]) {
+            walk(c, out);
+        }
+    }
+    let mut meshes = vec![];
+    for e in sc2.get("#hierarchy").and_then(Value::as_array).unwrap_or(&[]) {
+        walk(e, &mut meshes);
+    }
+    let measure = |mesh: &Value, to: &mut HashMap<u64, Measure>| {
+        let Some(ro) = mesh.get("rc.renderObj") else { return };
+        for i in 0..ro.get("ro.batchCount").and_then(Value::as_i64).unwrap_or(0).clamp(0, 256) {
+            if ro.get(&format!("rb{i}.lodIndex")).and_then(Value::as_i64) != Some(LOD) {
+                continue;
+            }
+            let Some(batch) = ro.get("ro.batches").and_then(|b| b.get(&format!("{i:04}"))) else { continue };
+            let (Some(&m), Some(g)) = (id(batch, "rb.nmatname").and_then(|m| parents.get(&m)), id(batch, "rb.datasource").and_then(|d| scg.get(&d))) else { continue };
+            let sum = to.entry(m).or_default();
+            for t in g.indices.chunks_exact(3) {
+                let get = |k: usize| Some((*g.positions.get(t[k] as usize)?, *g.uvs.get(t[k] as usize)?));
+                if let (Some(a), Some(b), Some(c)) = (get(0), get(1), get(2)) {
+                    sum.add([a.0, b.0, c.0], [a.1, b.1, c.1]);
+                }
+            }
+        }
+    };
+    // the running gear first, and what it measured stays
+    let has = |n: &str| meshes.iter().any(|m| m.0 == n);
+    let track = |side: &str| if has(&format!("chassis_track_{side}_01")) { format!("chassis_track_{side}_01") } else { format!("chassis_track_{side}") };
+    let mut done = std::collections::HashSet::new();
+    let mut keep = |found: HashMap<u64, Measure>| {
+        for (m, size) in found.into_iter().filter_map(|(m, s)| Some((m, s.size()?))) {
+            if done.insert(m) {
+                out.insert(m, size);
+            }
+        }
+    };
+    for name in [track("L"), track("R"), "chassis_chassis_R".into(), "chassis_chassis_L".into()] {
+        let mut found = HashMap::new();
+        if let Some(m) = meshes.iter().find(|m| m.0 == name) {
+            measure(m.1, &mut found);
+        }
+        keep(found);
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let body = |n: &str| n == "hull" || n.strip_prefix("turret_").is_some_and(digits) || n.strip_prefix("gun_").is_some_and(|r| digits(r.strip_suffix("_mask").unwrap_or(r)));
+    let mut found = HashMap::new();
+    for m in meshes.iter().filter(|m| body(m.0)) {
+        measure(m.1, &mut found);
+    }
+    keep(found);
+    out
 }
 
 // ---------------------------------------------------------------- Gun Marks
@@ -1130,7 +1412,7 @@ mod tests {
                     continue;
                 }
                 let name = format!("{} {}", t.name, camo.map_or("stock", |c| &c.name));
-                let (plain, with) = (load(install, t, l, camo, false).unwrap(), load(install, t, l, camo, true).unwrap());
+                let (plain, with) = (load(install, t, l, camo, None, false).unwrap(), load(install, t, l, camo, None, true).unwrap());
                 let marks = &with.tris[plain.tris.len()..];
                 assert!(!marks.is_empty(), "{name}: none drawn");
                 let tip = |list: &[Tri]| list.iter().filter(|t| t.part == Part::Barrel).flat_map(|t| t.c).map(|c| -c.at[2]).fold(f32::MIN, f32::max);
@@ -1158,6 +1440,27 @@ mod tests {
         assert!((v[1] - 1.0).abs() < 1e-5 && v[0].abs() < 1e-5);
     }
 
+    #[test]
+    fn who_can_wear_it() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = crate::data::load(Path::new(&p)).unwrap();
+        let tank = |k: &str| db.tanks.iter().find(|t| t.key == k).unwrap();
+        let fits = |c: &str, t: &str| db.camos.iter().find(|x| x.key == c).unwrap().fits(tank(t));
+        // France only, tier VI to X only, a skin for one tank, an attachment for many
+        assert!(!fits("alpine_fog", "IS-7") && fits("clan_gecko", "IS-7"));
+        let ranked = db.camos.iter().find(|c| c.key == "anim_rank_05").unwrap();
+        assert!(ranked.fits(tank("IS-7")) && db.tanks.iter().filter(|t| t.tier < 6).all(|t| !ranked.fits(t)));
+        assert!(fits("skin2_is_7", "IS-7") && !fits("skin2_is_7", "E-100"));
+        let hung = db.camos.iter().find(|c| c.key == "set_festive_gatling").unwrap();
+        assert!(hung.kind == Kind::Attachment && !hung.items(tank("IS-7")).is_empty());
+        for kind in [Kind::Skin, Kind::Pattern, Kind::Attachment] {
+            println!("{kind:?}: {}", db.camos.iter().filter(|c| c.kind == kind).count());
+        }
+        for word in ["veteran", "tournament", "esport", "rating"] {
+            assert!(db.camos.iter().any(|c| c.key.to_lowercase().contains(word)), "{word}");
+        }
+    }
+
     /// Every camo of every tank whose model is there.
     #[test]
     fn real_camos() {
@@ -1169,7 +1472,7 @@ mod tests {
             let id = format!("{}:{}", t.nation, t.key);
             for camo in std::iter::once(None).chain(db.camos.iter().filter(|c| c.tank == id).map(Some)) {
                 let what = camo.map_or("stock".to_string(), |c| format!("{} / {} / {} parts", c.name, c.tank_name, c.items.len()));
-                match load(install, t, t.top_loadout(), camo, false) {
+                match load(install, t, t.top_loadout(), camo, None, false) {
                     Ok(m) => println!("{id} {what}: {} triangles, {} materials, {} textures, missing {:?}", m.tris.len(), m.materials.len(), m.textures.len(), m.missing.iter().map(|m| m.rsplit('/').next().unwrap()).collect::<Vec<_>>()),
                     Err(e) => println!("{id} {what}: ERROR {e}"),
                 }

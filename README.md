@@ -63,6 +63,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - **grab the turret or gun and drag it**, stops at the gun's real limits. double-click = straight
 - **gun block**: the barrel's real hitbox, sliders for gun + turret, and the best block position for every tank. shows what the barrel stops from the enemy's view
 - **wiggle**: how far to swing the hull + turret, played at the tank's real turn speed. only tells u to swing if it beats standing at the best angle
+- **every camo + attachment** on the textured tank: standard to legendary, tournament, veteran, rating, animated ones move. searchable, only what that tank can wear
 - **tracks + wheels** count too: the shell loses their armor once and flies on
 - toggle primary armor, spaced armor, mantlet, barrel, tracks
 - the tank's real collision model from the game files. drag to rotate, scroll to zoom
@@ -163,7 +164,7 @@ build urself: `cargo build --release` (linux needs `libasound2-dev`). or don't, 
 - best setup is math from the tank's own numbers + its armor model shot w/ the tier's middle gun. not winrate data, not what pros run. where the numbers can't decide it's a rule of thumb
 - numbers = base game values + whatever equipment/provisions/consumables u pick
 - numbers assume a 100% crew, food + vents count. crew skills not in yet (only Repairs, for track repair time), so garage numbers can be ~1% off
-- module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead, w/ a link to wotinspector
+- module + crew positions aren't in the client files, so armor tab lists their hp + damage chance instead, w/ links to wotinspector + blitzkit's module view
 - autoreloader dpm = long fight, always firing the shell that comes back fastest
 - mechanics aren't listed per tank in the files, so each one is found by the data behind it. track regenerator + werewolf defense have no data, those 2 are set by name. low tier autocannons that fire 2 per press count as double shot
 - replays: format worked out from the game's own demo replays (11.22), 32/32 read. older versions may not play back

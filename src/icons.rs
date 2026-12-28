@@ -77,6 +77,22 @@ impl Icons {
         self.sprite(ctx, path, points)
     }
 
+    /// A camo's pattern, by its path under `Data`, without the extension.
+    pub fn pattern(&mut self, ctx: &egui::Context, path: &str, points: f32) -> Option<TextureHandle> {
+        let size = (points * ctx.pixels_per_point()).round().max(1.0) as usize;
+        let key = (path.to_string(), size);
+        if let Some(t) = self.textures.get(&key) {
+            return t.clone();
+        }
+        // its alpha says where it moves, not where it's see-through
+        let tex = crate::texture::small(&self.data.join(path), size).ok().map(|l| {
+            let b = Bitmap { w: l.w, h: l.h, px: l.px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
+            ctx.load_texture(format!("{path}#{size}"), fit(&b, size), egui::TextureOptions::LINEAR)
+        });
+        self.textures.insert(key, tex.clone());
+        tex
+    }
+
     /// Whether the picture has been looked for already.
     pub fn has_minimap(&self, map: &str) -> bool {
         self.textures.contains_key(&(format!("minimap/{map}"), 0))

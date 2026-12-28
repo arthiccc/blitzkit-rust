@@ -40,7 +40,20 @@ fn sizes(w: usize, h: usize, count: usize) -> Result<Vec<(usize, usize)>, String
     Ok((0..count.clamp(1, 14)).map(|k| ((w >> k).max(1), (h >> k).max(1))).collect())
 }
 
+/// Just the smallest copy of a picture that is at least `side` big.
+pub fn small(path: &Path, side: usize) -> Result<Level, String> {
+    let file = std::path::PathBuf::from(format!("{}.dx11.dds.dvpl", path.to_string_lossy()));
+    let mut t = if file.is_file() { dds_up_to(&dvpl::read(&file)?, side)? } else { load(path)? };
+    let k = t.levels.iter().rposition(|l| l.w.min(l.h) >= side).unwrap_or(0);
+    Ok(t.levels.swap_remove(k))
+}
+
 pub fn dds(b: &[u8]) -> Result<Texture, String> {
+    dds_up_to(b, usize::MAX)
+}
+
+/// Leaves out copies that have a smaller one still at least `side` big.
+fn dds_up_to(b: &[u8], side: usize) -> Result<Texture, String> {
     if b.get(..4) != Some(b"DDS ") {
         return Err("not a DDS texture".into());
     }
@@ -67,8 +80,13 @@ pub fn dds(b: &[u8]) -> Result<Texture, String> {
         let size = w.div_ceil(4) * h.div_ceil(4) * block;
         // a short file just has fewer small copies
         let Some(body) = b.get(at..at + size) else { break };
-        levels.push(Level { w, h, px: blocks(body, w, h, kind) });
         at += size;
+        let block = if kind == 1 { 8 } else { 16 };
+        let next = (w / 2).max(1).div_ceil(4) * (h / 2).max(1).div_ceil(4) * block;
+        if w.min(h) / 2 >= side && b.len() >= at + next && count > 1 {
+            continue;
+        }
+        levels.push(Level { w, h, px: blocks(body, w, h, kind) });
     }
     if levels.is_empty() { Err("texture too short".into()) } else { Ok(Texture { levels }) }
 }

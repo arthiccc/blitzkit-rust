@@ -5,6 +5,7 @@ use eframe::egui::{Color32, ColorImage};
 
 use crate::armor::{Part, add, cross, dot, normalize, scale, sub};
 use crate::data::{Loadout, Tank};
+use crate::decal;
 use crate::raster::{Camera, edge, side_by_side, threads};
 use crate::skins::{Model, Tri};
 use crate::texture::Level;
@@ -44,6 +45,8 @@ struct Shape {
     y: (usize, usize),
     /// which copy of its texture is the right size
     level: u8,
+    /// the same before rounding
+    detail: f32,
 }
 
 struct Band<'a> {
@@ -102,7 +105,23 @@ fn each(s: &Shape, w: usize, top: usize, rows: usize, mut hit: impl FnMut(usize,
     }
 }
 
-pub fn render(model: &Model, tris: &[Tri], cam: &Camera, w: usize, h: usize) -> ColorImage {
+/// A regular camo on one material and part.
+struct Coat<'a> {
+    pattern: &'a [Level],
+    place: decal::Matrix,
+    /// how much coarser its copies are than the tank's own picture's
+    detail: f32,
+    cover: &'a [Level],
+    cover_detail: f32,
+    cover_alpha: bool,
+}
+
+fn pick(levels: &[Level], detail: f32) -> &Level {
+    &levels[(detail.clamp(0.0, 32.0) as usize).min(levels.len() - 1)]
+}
+
+/// `time` in seconds moves animated camos.
+pub fn render(model: &Model, tris: &[Tri], cam: &Camera, w: usize, h: usize, time: f32) -> ColorImage {
     let eye = cam.eye();
     let fwd = normalize(sub(cam.target, eye));
     let right = normalize(cross(fwd, [0.0, 1.0, 0.0]));
@@ -134,8 +153,9 @@ pub fn render(model: &Model, tris: &[Tri], cam: &Camera, w: usize, h: usize) -> 
             let (Some(x), Some(y), true) = (range(0, w), range(1, h), area.abs() > 1e-6) else { continue };
             let tex = &model.textures[model.materials[t.material as usize].texture];
             let uv = t.c.map(|c| [c.uv[0] * tex.levels[0].w as f32, c.uv[1] * tex.levels[0].h as f32, 0.0]);
-            let level = (0.5 * (edge(uv[0], uv[1], uv[2]) / area).abs().max(1e-9).log2() + 0.2).clamp(0.0, tex.levels.len() as f32 - 1.0);
-            out.push(Shape { id: (first + k) as u32, v, inv_area: 1.0 / area, x, y, level: level as u8 });
+            let detail = 0.5 * (edge(uv[0], uv[1], uv[2]) / area).abs().max(1e-9).log2() + 0.2;
+            let level = detail.clamp(0.0, tex.levels.len() as f32 - 1.0);
+            out.push(Shape { id: (first + k) as u32, v, inv_area: 1.0 / area, x, y, level: level as u8, detail });
         }
         out
     };
@@ -158,9 +178,60 @@ pub fn render(model: &Model, tris: &[Tri], cam: &Camera, w: usize, h: usize) -> 
     };
     let uv_at = |t: &Tri, k: [f32; 3]| -> [f32; 2] { std::array::from_fn(|i| t.c[0].uv[i] * k[0] + t.c[1].uv[i] * k[1] + t.c[2].uv[i] * k[2]) };
     let level_of = |s: &Shape, t: &Tri| &model.textures[model.materials[t.material as usize].texture].levels[s.level as usize];
+    // a pattern for every material and part, where there is one
+    let coats: Vec<[Option<Coat>; 5]> = model
+        .materials
+        .iter()
+        .map(|m| {
+            std::array::from_fn(|part| {
+                let ((paint, pictures), cover) = (model.paint.as_ref()?, m.cover?);
+                let area = |k: usize| (model.textures[k].levels[0].w * model.textures[k].levels[0].h) as f32;
+                let place = paint.place(part, cover.size);
+                let grows = (place[0][0] * place[1][1] - place[0][1] * place[1][0]).abs().max(1e-9);
+                Some(Coat {
+                    pattern: &model.textures[pictures[part]].levels,
+                    place,
+                    detail: 0.5 * (grows * area(pictures[part]) / area(m.texture)).log2(),
+                    cover: &model.textures[cover.texture].levels,
+                    cover_detail: 0.5 * (area(cover.texture) / area(m.texture)).log2(),
+                    cover_alpha: cover.alpha,
+                })
+            })
+        })
+        .collect();
+    let (motion, shine) = model.paint.as_ref().map_or((None, None), |(p, _)| (p.motion, p.shine));
+    let moves = motion.as_ref().map(|m| (m, m.band(time)));
     let color = |s: &Shape, k: [f32; 3]| -> [f32; 4] {
         let t = &tris[s.id as usize];
-        let c = sample(level_of(s, t), uv_at(t, k));
+        let uv = uv_at(t, k);
+        let mut c = sample(level_of(s, t), uv);
+        let mut glow = [0.0; 3];
+        if let Some(coat) = &coats[t.material as usize][t.slot as usize] {
+            let cover = sample(pick(coat.cover, s.detail + coat.cover_detail), uv);
+            let mut amount = cover[0] / 255.0 * if coat.cover_alpha { cover[3] / 255.0 } else { 1.0 };
+            if amount > 0.0 {
+                let mut p = sample(pick(coat.pattern, s.detail + coat.detail), decal::put(&coat.place, uv));
+                let alpha = p[3] / 255.0;
+                let by_alpha = motion.is_some_and(|m| m.by_alpha);
+                if let Some(shine) = shine {
+                    glow = shine.map(|x| x * amount * alpha * 255.0);
+                } else if !by_alpha {
+                    amount *= alpha;
+                }
+                if let Some((m, band)) = &moves {
+                    let lit = band((p[0] + p[1] + p[2]) / 765.0);
+                    if lit > 0.0 {
+                        // the tank faces -Z
+                        let ahead = -(t.c[0].at[2] * k[0] + t.c[1].at[2] * k[1] + t.c[2].at[2] * k[2]);
+                        let more = 1.0 + lit * m.wave(ahead, time) * if by_alpha { alpha } else { amount };
+                        p = [p[0] * more, p[1] * more, p[2] * more, p[3]];
+                    }
+                }
+                for i in 0..3 {
+                    c[i] += (p[i] - c[i]) * amount;
+                }
+            }
+        }
         let n: [f32; 3] = std::array::from_fn(|i| t.c[0].normal[i] * k[0] + t.c[1].normal[i] * k[1] + t.c[2].normal[i] * k[2]);
         let mut n = normalize(n);
         // thin sheets are drawn from both sides
@@ -172,7 +243,7 @@ pub fn render(model: &Model, tris: &[Tri], cam: &Camera, w: usize, h: usize) -> 
         let light = 0.40 + 0.30 * sky + 0.72 * sun;
         // the picture's alpha says how shiny it is
         let gleam = dot(n, half).max(0.0).powi(16) * c[3] * 0.12;
-        [c[0] * light + gleam, c[1] * light + gleam, c[2] * light + gleam, c[3]]
+        [c[0] * light + gleam + glow[0], c[1] * light + gleam + glow[1], c[2] * light + gleam + glow[2], c[3]]
     };
 
     let mut pixels = vec![BACKGROUND; w * h];
@@ -237,17 +308,17 @@ mod tests {
             let id = format!("{}:{}", t.nation, t.key);
             for (n, camo) in std::iter::once(None).chain(db.camos.iter().filter(|c| c.tank == id).map(Some)).enumerate() {
                 let a = std::time::Instant::now();
-                let m = crate::skins::load(install, t, t.top_loadout(), camo, std::env::var("MARKS").is_ok()).unwrap();
+                let m = crate::skins::load(install, t, t.top_loadout(), camo, None, std::env::var("MARKS").is_ok()).unwrap();
                 let load = a.elapsed().as_secs_f64() * 1e3;
                 let cam = Camera { yaw: 215f32.to_radians(), pitch: 0.3, dist: 14.0, target: [0.0, 1.2, 0.0], fov: 0.6 };
                 let a = std::time::Instant::now();
                 for _ in 0..5 {
-                    render(&m, &m.tris, &cam, 1258, 926);
+                    render(&m, &m.tris, &cam, 1258, 926, 0.0);
                 }
                 let draw = a.elapsed().as_secs_f64() * 200.0;
                 println!("{id} {:<20} load {load:4.0} ms, draw {draw:4.1} ms, {} triangles, {} files missing", camo.map_or("stock", |c| &c.name), m.tris.len(), m.missing.len());
                 if let Ok(d) = std::env::var("FRAMES") {
-                    let f = render(&m, &m.tris, &cam, 1258, 926);
+                    let f = render(&m, &m.tris, &cam, 1258, 926, 0.0);
                     std::fs::write(format!("{d}/{}-{n}.raw", t.key), f.pixels().iter().flat_map(|c| c.to_array()).collect::<Vec<u8>>()).unwrap();
                 }
             }
