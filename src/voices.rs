@@ -322,7 +322,7 @@ impl Voices {
 
         let mut play = None;
         egui::Panel::left("languages").resizable(false).exact_size(250.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            crate::scroll::show(ui, "languages", egui::ScrollArea::vertical().auto_shrink(false), |ui| {
                 let mut nations = true;
                 ui.weak("Nations");
                 for f in &self.folders {
@@ -346,7 +346,7 @@ impl Voices {
                 }
             });
         });
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        crate::scroll::show(ui, "voices", egui::ScrollArea::vertical().auto_shrink(false), |ui| {
             let playing = self.playing();
             let wide = ui.available_width() >= 1000.0;
             let mut groups: Vec<Vec<usize>> = if wide { vec![vec![0, 1, 4], vec![2, 3]] } else { vec![vec![0, 1, 2, 3, 4]] };

@@ -22,6 +22,7 @@ mod mods;
 mod paint;
 mod ping;
 mod rows;
+mod scroll;
 mod search;
 mod skins;
 mod sort;
@@ -32,14 +33,15 @@ mod voices;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, Color32, RichText};
 
 use credits::Credits;
 use data::{Class, Db, Loadout, Tank, nation_label, roman};
 use filters::Filters;
-use icons::Icons;
+use icons::{Icons, Thumb};
 use mods::{Mods, Setup};
 use rows::{Row, Section};
 
@@ -116,6 +118,8 @@ struct App {
     tour: Option<Tour>,
     armor: ArmorView,
     icons: Icons,
+    scrolling: scroll::How,
+    wheel: scroll::Wheel,
     /// loaded when first needed
     voices: Option<voices::Voices>,
     focus: Option<garage::Focus>,
@@ -283,9 +287,12 @@ struct Look {
     /// tank, turret, gun and camo the model is for
     key: String,
     loading: Option<Receiver<Result<skins::Model, String>>>,
-    model: Option<Result<skins::Model, String>>,
+    model: Option<Result<Arc<skins::Model>, String>>,
     /// the model's triangles with the gun and turret where they should be
-    tris: Vec<skins::Tri>,
+    tris: Arc<Vec<skins::Tri>>,
+    /// the next picture of an animated camo, being drawn on another thread
+    /// so nothing else has to wait for it
+    next: Option<Receiver<(egui::ColorImage, f32)>>,
     posed: String,
     drawn: String,
     /// seconds the last picture took, at normal sharpness
@@ -370,6 +377,8 @@ impl App {
             battles: battles::Battles::new(cc.storage.and_then(|s| s.get_string("replay_folder")).unwrap_or_default()),
             ping: ping::Ping::new(cc.storage.and_then(|s| s.get_string("ping_region")).unwrap_or("Asia".into())),
             icons: Icons::new(&PathBuf::new()),
+            scrolling: scroll::How::load(cc.storage.and_then(|s| s.get_string("scrolling"))),
+            wheel: scroll::Wheel::default(),
             focus: None,
             guide: GuideState {
                 goal: guide::Goal::AllRound,
@@ -572,15 +581,24 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        scroll::middle(ctx, raw);
+        if self.wheel.smooth(raw, self.scrolling.speed) {
+            ctx.request_repaint();
+        }
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("install_path", self.path.clone());
         storage.set_string("replay_folder", self.battles.folder.clone());
         storage.set_string("spotting", self.spot.saved());
         storage.set_string("ping_region", self.ping.region().to_string());
+        storage.set_string("scrolling", self.scrolling.saved());
         storage.set_string("auto_fit", self.guide.auto_fit.to_string());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        scroll::begin(ui.ctx(), self.scrolling);
         self.poll_load();
         self.run_tour(ui.ctx());
         let narrow = ui.available_width() < NARROW;
@@ -621,13 +639,13 @@ impl eframe::App for App {
                 Tab::Replays | Tab::Maps => {
                     let Some(db) = &self.db else { return };
                     if self.tab == Tab::Maps {
-                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.battles.map_view(ui, db, &mut self.icons));
+                        scroll::show(ui, "map", egui::ScrollArea::vertical().auto_shrink(false), |ui| self.battles.map_view(ui, db, &mut self.icons));
                     } else {
-                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.battles.replay_view(ui, db, &mut self.icons));
+                        scroll::show(ui, "replay", egui::ScrollArea::vertical().auto_shrink(false), |ui| self.battles.replay_view(ui, db, &mut self.icons));
                     }
                 }
                 Tab::Ping => {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.ping.show(ui, self.path.trim()));
+                    scroll::show(ui, "ping", egui::ScrollArea::vertical().auto_shrink(false), |ui| self.ping.show(ui, self.path.trim()));
                 }
                 Tab::Voices => {
                     self.ensure_voices();
@@ -780,7 +798,7 @@ impl App {
             }
             if self.show_warnings {
                 if let Some(db) = &self.db {
-                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    scroll::show(ui, "warnings", egui::ScrollArea::vertical().max_height(120.0), |ui| {
                         for w in &db.warnings {
                             ui.label(RichText::new(w).small().weak());
                         }
@@ -798,12 +816,14 @@ impl App {
         ui.selectable_value(&mut self.tab, Tab::Replays, "Replays");
         ui.selectable_value(&mut self.tab, Tab::Maps, "Maps");
         ui.selectable_value(&mut self.tab, Tab::Ping, if self.ping.running() { "Ping ●" } else { "Ping" });
+        ui.separator();
+        ui.menu_button("Scrolling", |ui| self.scrolling.show(ui));
     }
 
     /// Tabs in one scrolling line, and the way back to the list.
     fn small_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("small tabs").show(ui, |ui| {
-            egui::ScrollArea::horizontal().show(ui, |ui| {
+            scroll::show(ui, "small tabs", egui::ScrollArea::horizontal(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = egui::vec2(8.0, 7.0);
                     let name = match self.tab {
@@ -866,7 +886,7 @@ impl App {
                 // the best match is at the top
                 area = area.vertical_scroll_offset(0.0);
             }
-            area.show_rows(ui, ROW, rows.len(), |ui, range| {
+            scroll::show_rows(ui, "tanks", area, ROW, rows.len(), |ui, range| {
                 for &i in &rows[range] {
                     if tank_row(ui, &mut self.icons, &db.tanks[i], self.selected == Some(i), self.sort.text(i)).clicked() {
                         clicked = Some(i);
@@ -892,7 +912,7 @@ impl App {
         if let Some(y) = self.tour.as_ref().and_then(|t| t.scroll) {
             area = area.vertical_scroll_offset(y);
         }
-        area.show(ui, |ui| {
+        scroll::show(ui, "tankopedia", area, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             let db = self.db.as_ref().unwrap();
             let t = &db.tanks[i];
@@ -1066,7 +1086,7 @@ impl App {
             ui.add_space(6.0);
             ui.strong("Shells");
             // wider than a narrow window: it slides sideways there
-            egui::ScrollArea::horizontal().id_salt("shells").show(ui, |ui| egui::Grid::new("shells").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+            scroll::show(ui, "shells", egui::ScrollArea::horizontal().id_salt("shells"), |ui| egui::Grid::new("shells").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
                 for h in ["Type", "Name", "Damage", "Module", "Pen 50 m", "100 m", "200 m", "300 m", "Velocity", "Normal.", "Ricochet", "Range"] {
                     let l = ui.label(RichText::new(h).weak());
                     if h.ends_with("0 m") {
@@ -1119,7 +1139,7 @@ impl App {
         let mut remove = None;
         let mut open = None;
         let mut clear = false;
-        egui::ScrollArea::both().show(ui, |ui| {
+        scroll::show(ui, "compare", egui::ScrollArea::both(), |ui| {
             egui::Grid::new("cmp").striped(true).min_col_width(120.0).spacing([24.0, 4.0]).show(ui, |ui| {
                 clear = ui.button("Remove all").clicked();
                 for (k, t) in tanks.iter().enumerate() {
@@ -1573,7 +1593,7 @@ impl App {
                     if found.is_empty() {
                         ui.weak("No such tank one tier up or down");
                     }
-                    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    scroll::show(ui, "height", egui::ScrollArea::vertical().max_height(340.0), |ui| {
                         for (k, &(h, j)) in found.iter().enumerate() {
                             let e = &db.tanks[j];
                             if ui.selectable_label(av.hugger == Some(j), format!("{h:.2} m   {} {}", roman(e.tier), e.name)).clicked() || (enter && k == 0 && !typed.trim().is_empty()) {
@@ -1620,7 +1640,7 @@ impl App {
         // ---- modules and crew beside the model
         if !textured && ui.available_width() > 820.0 {
             egui::Panel::right("internals").frame(egui::Frame::new().inner_margin(egui::Margin { left: 14, ..Default::default() })).resizable(false).exact_size(345.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| garage::internals(ui, db, t, self.loadout));
+                scroll::show(ui, "modules", egui::ScrollArea::vertical(), |ui| garage::internals(ui, db, t, self.loadout));
             });
         }
 
@@ -1929,7 +1949,7 @@ impl Look {
         // the old picture stays up until the new one is ready
         if let Some(m) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.loading = None;
-            self.model = Some(m);
+            self.model = Some(m.map(Arc::new));
             self.posed.clear();
         }
         let center = |text: &str, c: Color32| ui.painter().with_clip_rect(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(15.0), c);
@@ -1947,8 +1967,9 @@ impl Look {
         if self.loading.is_none() {
             let posed = format!("{key}|{aim:?}");
             if posed != self.posed {
-                self.tris = m.tris.clone();
-                paint::pose(&mut self.tris, t, l, aim.0, aim.1);
+                let mut tris = m.tris.clone();
+                paint::pose(&mut tris, t, l, aim.0, aim.1);
+                self.tris = Arc::new(tris);
                 self.posed = posed;
             }
             // once it stands still, twice as sharp each way, so edges come out smooth
@@ -1957,23 +1978,50 @@ impl Look {
             let time = if animated { (ui.input(|i| i.time) * 30.0).floor() / 30.0 } else { 0.0 };
             if animated {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(15));
+            } else {
+                self.next = None;
             }
             let sharp = !moving && !animated && self.took < 0.080;
             let k = ppp * if sharp { 2.0 } else if animated && !moving && self.took > 0.030 { 0.6 } else { 1.0 };
             let (w, h) = (((rect.width() * k) as usize).clamp(1, 7680), ((rect.height() * k) as usize).clamp(1, 4320));
             let drawn = format!("{}|{:.4} {:.4} {:.3} {:?}|{w}x{h}|{time:.3}", self.posed, cam.yaw, cam.pitch, cam.dist, cam.target);
-            if drawn != self.drawn {
-                let began = std::time::Instant::now();
-                let image = paint::render(m, &self.tris, cam, w, h, time as f32);
+            let mut ready = None;
+            if let Some(rx) = &self.next {
+                match rx.try_recv() {
+                    Ok(done) => (ready, self.next) = (Some(done), None),
+                    Err(TryRecvError::Disconnected) => self.next = None,
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            if drawn != self.drawn && self.next.is_none() {
+                let (model, tris, cam) = (m.clone(), self.tris.clone(), cam.clone());
                 let px = (w * h) as f32 / (rect.area() * ui.ctx().pixels_per_point().powi(2)).max(1.0);
-                self.took = began.elapsed().as_secs_f32() / px;
-                match &mut self.texture {
-                    Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
-                    None => self.texture = Some(ui.ctx().load_texture("textured tank", image, egui::TextureOptions::LINEAR)),
+                let draw = move || {
+                    let began = std::time::Instant::now();
+                    let image = paint::render(&model, &tris, &cam, w, h, time as f32);
+                    (image, began.elapsed().as_secs_f32() / px)
+                };
+                if animated {
+                    let (tx, rx) = channel();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(draw());
+                        ctx.request_repaint();
+                    });
+                    self.next = Some(rx);
+                } else {
+                    ready = Some(draw());
                 }
                 self.drawn = drawn;
                 if !sharp && !animated {
                     ui.ctx().request_repaint();
+                }
+            }
+            if let Some((image, took)) = ready {
+                self.took = took;
+                match &mut self.texture {
+                    Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                    None => self.texture = Some(ui.ctx().load_texture("textured tank", image, egui::TextureOptions::LINEAR)),
                 }
             }
         }
@@ -2026,7 +2074,7 @@ fn camo_list(ui: &mut egui::Ui, db: &data::Db, icons: &mut Icons, w: &Wardrobe, 
         ui.weak("Nothing here fits this tank");
     }
     ui.spacing_mut().item_spacing.y = 2.0;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+    scroll::show_rows(ui, "camos", egui::ScrollArea::vertical().auto_shrink([false, false]), ROW, rows.len(), |ui, range| {
         for row in &rows[range] {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
             let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -2048,15 +2096,18 @@ fn camo_list(ui: &mut egui::Ui, db: &data::Db, icons: &mut Icons, w: &Wardrobe, 
             }
             let square = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 3.0), egui::Vec2::splat(ROW - 6.0));
             let pic = match w.swatches.get(&c) {
-                Some(path) => icons.pattern(ui.ctx(), path, square.width()),
-                None => icons.picture(ui.ctx(), &it.icon, square.width()),
+                Some(path) => icons.thumb(ui.ctx(), path, true, square.width()),
+                None => icons.thumb(ui.ctx(), &it.icon, false, square.width()),
             };
             match pic {
-                Some(tex) => {
+                Thumb::Waiting => {
+                    p.rect_filled(square, 5.0, Color32::from_rgb(38, 43, 51));
+                }
+                Thumb::Ready(tex) => {
                     let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     p.add(egui::epaint::RectShape::filled(square, 5.0, Color32::WHITE).with_texture(tex.id(), whole));
                 }
-                None => {
+                Thumb::Missing => {
                     p.rect_filled(square, 5.0, Color32::from_rgb(38, 43, 51));
                     p.text(square.center(), egui::Align2::CENTER_CENTER, it.name.chars().take(2).collect::<String>(), egui::FontId::proportional(13.0), Color32::from_gray(150));
                 }

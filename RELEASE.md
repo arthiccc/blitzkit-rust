@@ -43,6 +43,13 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 - fixed: "leads to" showed the wrong XP when a tank can be researched from two others. Tiger I to Tiger II is 78,000, not 108,000
 - every research route is listed now, w/ the one that costs the least XP marked
 
+**[ scrolling ]**
+- fixed: scrolling stuttered while an animated camo was playing. the tank is drawn on its own thread now
+- camo pictures load in the background, so the list doesn't wait for ur disk
+- the mouse wheel glides instead of jumping
+- **hold the middle mouse button** and move to scroll any list or page. two ways, pick in **Scrolling** at the top: like a scrollbar, or like a phone (throw it). speed is there too
+- idea from the [Scroll Anywhere](https://addons.mozilla.org/firefox/addon/scroll_anywhere/) add-on
+
 ## from 0.2.9
 
 **[ armor ]**

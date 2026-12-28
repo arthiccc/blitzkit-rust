@@ -5,9 +5,10 @@
 //! sprite: either a standalone webp with an `extr` chunk holding its rectangle,
 //! or a `.txt` descriptor next to a shared `texture0` atlas.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle};
 
@@ -30,10 +31,63 @@ struct Bitmap {
 }
 
 pub struct Icons {
-    data: PathBuf,
+    files: Files,
     sprites: HashMap<String, String>,
-    atlases: HashMap<PathBuf, Option<Bitmap>>,
     textures: HashMap<(String, usize), Option<TextureHandle>>,
+    thumbs: Option<Thumbs>,
+}
+
+/// Pictures from the game folder.
+struct Files {
+    data: PathBuf,
+    atlases: HashMap<PathBuf, Option<Bitmap>>,
+}
+
+/// Reads pictures for long lists on another thread, so scrolling never waits for the disk.
+struct Thumbs {
+    ask: Sender<Job>,
+    done: Receiver<(Key, Option<ColorImage>)>,
+    asked: HashSet<Key>,
+}
+
+type Key = (String, usize);
+
+struct Job {
+    key: Key,
+    /// a camo's pattern instead of an icon
+    pattern: bool,
+}
+
+pub enum Thumb {
+    Ready(TextureHandle),
+    Waiting,
+    Missing,
+}
+
+impl Thumbs {
+    fn start(data: PathBuf, ctx: egui::Context) -> Thumbs {
+        let ((ask, jobs), (tx, done)) = (channel::<Job>(), channel());
+        std::thread::spawn(move || {
+            let mut files = Files { data, atlases: HashMap::new() };
+            let mut list = vec![];
+            loop {
+                if list.is_empty() {
+                    let Ok(job) = jobs.recv() else { return };
+                    list.push(job);
+                }
+                list.extend(jobs.try_iter());
+                // what came into view last goes first
+                let Some(Job { key, pattern }) = list.pop() else { continue };
+                let bitmap = if pattern { files.pattern(&key.0, key.1) } else { files.find(&key.0) };
+                let image = bitmap.map(|b| fit(&b, key.1));
+                if tx.send((key, image)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Thumbs { ask, done, asked: HashSet::new() }
+    }
 }
 
 /// Where a sprite sits in its texture and on its own canvas.
@@ -53,7 +107,7 @@ impl Icons {
                 parse_styles(&src, &mut sprites);
             }
         }
-        Icons { data, sprites, atlases: HashMap::new(), textures: HashMap::new() }
+        Icons { files: Files { data, atlases: HashMap::new() }, sprites, textures: HashMap::new(), thumbs: None }
     }
 
     /// Icon of an equipment, provision or consumable.
@@ -77,20 +131,29 @@ impl Icons {
         self.sprite(ctx, path, points)
     }
 
-    /// A camo's pattern, by its path under `Data`, without the extension.
-    pub fn pattern(&mut self, ctx: &egui::Context, path: &str, points: f32) -> Option<TextureHandle> {
+    /// The same or a camo's pattern, by its path under `Data`, without the extension.
+    /// Read on another thread.
+    pub fn thumb(&mut self, ctx: &egui::Context, path: &str, pattern: bool, points: f32) -> Thumb {
         let size = (points * ctx.pixels_per_point()).round().max(1.0) as usize;
-        let key = (path.to_string(), size);
-        if let Some(t) = self.textures.get(&key) {
-            return t.clone();
+        let thumbs = self.thumbs.get_or_insert_with(|| Thumbs::start(self.files.data.clone(), ctx.clone()));
+        for (key, image) in thumbs.done.try_iter() {
+            thumbs.asked.remove(&key);
+            let tex = image.map(|i| ctx.load_texture(format!("{}#{}", key.0, key.1), i, egui::TextureOptions::LINEAR));
+            self.textures.insert(key, tex);
         }
-        // its alpha says where it moves, not where it's see-through
-        let tex = crate::texture::small(&self.data.join(path), size).ok().map(|l| {
-            let b = Bitmap { w: l.w, h: l.h, px: l.px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect() };
-            ctx.load_texture(format!("{path}#{size}"), fit(&b, size), egui::TextureOptions::LINEAR)
-        });
-        self.textures.insert(key, tex.clone());
-        tex
+        let key = (path.to_string(), size);
+        match self.textures.get(&key) {
+            Some(Some(t)) => return Thumb::Ready(t.clone()),
+            Some(None) => return Thumb::Missing,
+            None => {}
+        }
+        if !thumbs.asked.contains(&key) {
+            if thumbs.ask.send(Job { key: key.clone(), pattern }).is_err() {
+                return Thumb::Missing;
+            }
+            thumbs.asked.insert(key);
+        }
+        Thumb::Waiting
     }
 
     /// Whether the picture has been looked for already.
@@ -110,10 +173,10 @@ impl Icons {
         let whole = map.trim_end_matches(char::is_numeric).trim_end_matches('_');
         let mut found: Option<Bitmap> = None;
         for m in [map, whole] {
-            for f in std::fs::read_dir(self.data.join(root).join(m)).into_iter().flatten().flatten() {
+            for f in std::fs::read_dir(self.files.data.join(root).join(m)).into_iter().flatten().flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
                 let Some(stem) = name.strip_suffix(".packed.webp.dvpl").or(name.strip_suffix(".txt.dvpl")) else { continue };
-                if let Some(b) = self.load(&format!("{root}/{m}/{stem}")) {
+                if let Some(b) = self.files.load(&format!("{root}/{m}/{stem}")) {
                     let square = b.w.min(b.h) * 10 >= b.w.max(b.h) * 9;
                     if square && b.w >= 64 && found.as_ref().is_none_or(|o| b.w > o.w) {
                         found = Some(b);
@@ -136,10 +199,21 @@ impl Icons {
             return t.clone();
         }
         let tex = self
+            .files
             .find(path)
             .map(|b| ctx.load_texture(format!("{path}#{size}"), fit(&b, size), egui::TextureOptions::LINEAR));
         self.textures.insert(key, tex.clone());
         tex
+    }
+
+}
+
+impl Files {
+    /// A camo's pattern, at least `size` big.
+    fn pattern(&self, path: &str, size: usize) -> Option<Bitmap> {
+        let l = crate::texture::small(&self.data.join(path), size).ok()?;
+        // its alpha says where it moves, not where it's see-through
+        Some(Bitmap { w: l.w, h: l.h, px: l.px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect() })
     }
 
     /// Prefers the large, double-resolution version of a sprite.
@@ -323,7 +397,7 @@ mod tests {
         let c = &db.catalog;
         for it in c.devices.values().chain(&c.provisions).chain(&c.consumables) {
             let path = icons.sprites.get(&it.icon).cloned();
-            let ok = path.as_ref().is_some_and(|p| icons.find(p).is_some());
+            let ok = path.as_ref().is_some_and(|p| icons.files.find(p).is_some());
             println!("{} {} -> {path:?}", if ok { "ok  " } else { "MISS" }, it.icon);
         }
     }

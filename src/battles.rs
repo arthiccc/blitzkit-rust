@@ -127,7 +127,7 @@ impl Battles {
         ui.label(RichText::new("Or drop a .wotbreplay file on the window.").small().weak());
         ui.separator();
         let mut clicked = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        crate::scroll::show(ui, "replays", egui::ScrollArea::vertical().auto_shrink(false), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut demos = false;
             if !self.library.busy() && self.library.entries.iter().all(|e| e.demo) {
@@ -163,7 +163,7 @@ impl Battles {
             c.1 += (e.won == Some(true)) as usize;
             c.2 += e.won.is_some() as usize;
         }
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        crate::scroll::show(ui, "maps", egui::ScrollArea::vertical().auto_shrink(false), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, m) in db.maps.iter().enumerate() {
                 let (rect, resp) = row(ui, 26.0, self.map == i, &m.name);
