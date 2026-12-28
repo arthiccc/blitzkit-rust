@@ -89,9 +89,9 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - heatmaps from ur own replays: damage dealt from, damage taken, shots, where tanks go, deaths. for u, allies, enemies, by class
 - all local, nothing gets uploaded
 
-**textured view + legendary camos** (armor tab, **Textured**)
+**textured view + camos** (armor tab, **Textured**)
 - the tank w/ its real paint, turn it, zoom it, hull down etc
-- round buttons on the right = its legendary camos, w/ their extra parts and the name it gets in battle
+- list on the right = everything it can wear. legendary camos come w/ their extra parts and the name it gets in battle
 - **3 Gun Marks**: what the barrel looks like once u get there. game's own art, right spot for every gun and camo
 - no moving parts or light effects, and number plates are left off
 
@@ -195,4 +195,4 @@ i'm **rly** in game (asia server), **weeplmns** on discord. just a ty is fine, m
 
 ## license
 
-AGPL-3.0, same as blitzkit. the model reader (`src/dava.rs`), camo loading (`src/skins.rs`) and pen math (`src/armor.rs`) are ported from blitzkit, credit to them.
+AGPL-3.0, same as blitzkit. the model reader (`src/dava.rs`), camo loading (`src/skins.rs`, `src/decal.rs`) and pen math (`src/armor.rs`) are ported from blitzkit, credit to them.
