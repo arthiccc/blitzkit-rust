@@ -20,6 +20,8 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 
 **needs:** world of tanks blitz from **steam**, on the same pc. the microsoft store version doesn't work. if windows says `VCRUNTIME140.dll` is missing, install microsoft's [visual c++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). it never writes to the game folder.
 
+![picking animated camos and a snowman for the IS-7 from the list](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/camos.gif)
+
 ![the IS-7 swinging its hull with the turret staying on the enemy](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/wiggle.gif)
 
 ## new in 0.2.10

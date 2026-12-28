@@ -172,6 +172,8 @@ pub fn pvr(b: &[u8]) -> Result<Texture, String> {
     let bytes = match (&order, bits) {
         (b"rgba", [8, 8, 8, 8]) => 4,
         (b"rgba", [4, 4, 4, 4]) | (b"rgb\0", [5, 6, 5, 0]) => 2,
+        // one channel, what the older paint masks are
+        (b"l\0\0\0" | b"a\0\0\0", [8, 0, 0, 0]) => 1,
         _ => return Err(format!("unknown PVR format {order:?} {bits:?}")),
     };
     let mut levels = vec![];
@@ -180,6 +182,9 @@ pub fn pvr(b: &[u8]) -> Result<Texture, String> {
         let px = body
             .chunks_exact(bytes)
             .map(|c| {
+                if bytes == 1 {
+                    return [c[0]; 4];
+                }
                 if bytes == 4 {
                     return [c[0], c[1], c[2], c[3]];
                 }
@@ -215,6 +220,18 @@ mod tests {
         b.extend(c);
         let p = decode_block(&b, 5);
         assert_eq!([p[0][3], p[1][3], p[2][3]], [255, 0, 219]);
+    }
+
+    #[test]
+    fn one_channel_masks() {
+        for order in [b'l', b'a'] {
+            let mut b = vec![0; 52];
+            b[..4].copy_from_slice(b"PVR\x03");
+            (b[8], b[12]) = (order, 8);
+            (b[24], b[28], b[44]) = (1, 2, 1);
+            b.extend([0, 200]);
+            assert_eq!(pvr(&b).unwrap().levels[0].px, [[0; 4], [200; 4]]);
+        }
     }
 
     #[test]
