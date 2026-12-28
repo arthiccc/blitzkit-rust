@@ -275,6 +275,24 @@ impl Wardrobe {
         w.groups = groups.into_iter().filter(|g| !g.1.is_empty()).collect();
         w
     }
+
+    /// Words the search knows a camo by, besides its name.
+    fn labels(&self, it: &skins::Camo, c: usize) -> Vec<&'static str> {
+        use skins::{Grade, Kind};
+        let mut out = vec![match it.grade {
+            Grade::Legendary => "legendary",
+            Grade::Special => "special",
+            Grade::Improved => "improved",
+            Grade::Standard => "standard",
+        }];
+        if it.kind == Kind::Attachment {
+            out.push("attachments");
+        }
+        if self.animated.contains(&c) {
+            out.extend(["animated", "animation"]);
+        }
+        out
+    }
 }
 
 /// The textured tank in the armor view.
@@ -2046,7 +2064,7 @@ impl Look {
 fn camo_list(ui: &mut egui::Ui, db: &data::Db, icons: &mut Icons, w: &Wardrobe, camo: &mut Option<usize>, hung: &mut Option<usize>, typed: &mut String, play: &mut bool) {
     const ROW: f32 = 46.0;
     ui.label(RichText::new("CAMOS AND ATTACHMENTS").size(12.0).strong().color(Color32::WHITE));
-    ui.add(egui::TextEdit::singleline(typed).hint_text("Search camos…").desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(typed).hint_text("Name, or animated, special…").desired_width(f32::INFINITY));
     ui.horizontal(|ui| {
         if ui.add_enabled(camo.is_some() || hung.is_some(), egui::Button::new("Take all off")).clicked() {
             (*camo, *hung) = (None, None);
@@ -2066,7 +2084,11 @@ fn camo_list(ui: &mut egui::Ui, db: &data::Db, icons: &mut Icons, w: &Wardrobe, 
             rows.extend(list.iter().map(|c| Row::Camo(*c)));
         }
     } else {
-        let mut found: Vec<_> = w.groups.iter().flat_map(|g| &g.1).filter_map(|&c| Some((search::score(typed, &db.camos[c].name, &db.camos[c].key)?, c))).collect();
+        let fits = |c: usize| {
+            let it = &db.camos[c];
+            search::labeled(typed, &it.name, &it.key, &w.labels(it, c))
+        };
+        let mut found: Vec<_> = w.groups.iter().flat_map(|g| &g.1).filter_map(|&c| Some((fits(c)?, c))).collect();
         found.sort_by_key(|f| f.0);
         rows.extend(found.into_iter().map(|f| Row::Camo(f.1)));
     }

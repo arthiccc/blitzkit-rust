@@ -32,7 +32,7 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 - some tanks are better off standing still, and it says so. E 100: park at 30° and don't swing. light tanks: wiggling only shows more side
 - swinging the turret rarely helps, mostly it's the hull
 - worked out from the armor, for a level enemy in front who shoots at a random moment. the weakest spot stays weak, it's just smaller and harder to hold an aim on
-- armor tab, **Textured**: every camo now, not just the legendary ones. standard, improved, special, clan, tournament, veteran, rating. search by name
+- armor tab, **Textured**: every camo now, not just the legendary ones. standard, improved, special, clan, tournament, veteran, rating. search by name, or by what it is: `animated`, `special`, `attachment`, `animated moon`
 - animated camos move. there's a switch if u want them still
 - **attachments** too, on top of any camo
 - only shows what that tank can actually wear in game. all from ur own game files

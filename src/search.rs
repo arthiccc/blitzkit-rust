@@ -73,6 +73,34 @@ pub fn score(query: &str, name: &str, key: &str) -> Option<u32> {
     (d <= allowed).then_some(4 + d)
 }
 
+/// The same, but words can also be one of its labels: "animated", or "special moon".
+/// Names come first, then labels, then typo guesses.
+pub fn labeled(query: &str, name: &str, key: &str, labels: &[&str]) -> Option<u32> {
+    let by_name = score(query, name, key);
+    // 0 for a label, 1 for one with a typo
+    let is_label = |word: &str| -> Option<u32> {
+        let q = squash(word);
+        let len = q.chars().count();
+        let fits = |l: &&str| -> Option<u32> {
+            if len >= 3 && l.starts_with(&q) {
+                return Some(0);
+            }
+            let close = len >= 5 && len.abs_diff(l.chars().count()) <= 2 && l.chars().next() == q.chars().next();
+            (close && distance(&q, l) <= if len >= 8 { 2 } else { 1 }).then_some(1)
+        };
+        labels.iter().filter_map(fits).min()
+    };
+    let (mut typos, mut labels, mut rest) = (0, 0, vec![]);
+    for word in query.split_whitespace() {
+        match is_label(word) {
+            Some(t) => (typos, labels) = (typos + t, labels + 1),
+            None => rest.push(word),
+        }
+    }
+    let by_label = if labels == 0 { None } else { score(&rest.join(" "), name, key).map(|s| 4 + typos + s) };
+    by_name.into_iter().chain(by_label).min()
+}
+
 /// Fewest edits that turn `q` into some stretch of `n`. A swapped pair counts as one.
 fn distance(q: &str, n: &str) -> u32 {
     let (q, n): (Vec<char>, Vec<char>) = (q.chars().collect(), n.chars().collect());
@@ -123,6 +151,31 @@ mod tests {
         assert_eq!(find("chatillon"), ["Bat.-Châtillon 25 t"]);
         assert_eq!(find("lewan"), ["60TP Lewandowskiego"]);
         assert_eq!(find("120 amx"), ["AMX 50 120"]);
+    }
+
+    #[test]
+    fn labels() {
+        let camos: [(&str, &[&str]); 4] = [
+            ("Animal Instinct", &["special"]),
+            ("Moon Palace", &["special", "animated", "animation"]),
+            ("Spirit of the Moon", &["improved"]),
+            ("Tanky the Snowman", &["legendary", "attachments"]),
+        ];
+        let find = |q: &str| {
+            let mut v: Vec<_> = camos.iter().filter_map(|c| Some((labeled(q, c.0, "", c.1)?, c.0))).collect();
+            v.sort_by_key(|x| x.0);
+            v.into_iter().map(|x| x.1).collect::<Vec<_>>()
+        };
+        for q in ["animated", "Animated", "animted", "animatde", "aniamted", "animation"] {
+            assert_eq!(find(q), ["Moon Palace"], "{q}");
+        }
+        // names first
+        assert_eq!(find("anim"), ["Animal Instinct", "Moon Palace"]);
+        assert_eq!(find("animated moon"), ["Moon Palace"]);
+        assert_eq!(find("moon special"), ["Moon Palace"]);
+        assert_eq!(find("moon"), ["Moon Palace", "Spirit of the Moon"]);
+        assert_eq!(find("attachment"), ["Tanky the Snowman"]);
+        assert_eq!(find("animated snowman"), [""; 0]);
     }
 
     #[test]
