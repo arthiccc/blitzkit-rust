@@ -191,12 +191,12 @@ impl Battles {
         };
         let tall = ui.available_width() < 640.0 && ui.clip_rect().height() > 500.0;
         let size = if tall { ui.available_width() } else { ui.clip_rect().height().min(ui.available_height()) - 8.0 }.min(ui.available_width() - if tall { 0.0 } else { 270.0 }).max(200.0);
-        let picture = icons.minimap(ui.ctx(), &m.key);
+        let picture = icons.minimap(ui.ctx(), &m.key, None);
         self.refresh_heat(ui.ctx(), db, m);
         let draw = |ui: &mut Ui, me: &Self| {
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
             let c = Canvas::new(rect, &m.key);
-            c.background(ui, picture.as_ref());
+            c.background(ui, &picture);
             if let Some((_, Some(t))) = &me.heat {
                 c.overlay(ui, t);
             }
@@ -326,13 +326,13 @@ impl Battles {
         let side = 330.0f32.max(ui.available_width() * 0.38);
         let size = if tall { ui.available_width() } else { (ui.clip_rect().bottom() - ui.cursor().top() - 62.0).min(ui.available_width() - side) }.max(200.0);
         let key = maps::find(&db.maps, &r.map, r.map_id).map_or(r.map.clone(), |m| m.key.clone());
-        let picture = icons.minimap(ui.ctx(), &key);
+        let picture = icons.minimap(ui.ctx(), &key, None);
         let mut both = |ui: &mut Ui| {
             ui.vertical(|ui| {
                 ui.set_width(size);
                 let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
                 let c = Canvas::new(rect, &key);
-                c.background(ui, picture.as_ref());
+                c.background(ui, &picture);
                 if let Some(i) = self.draw_battle(ui, db, r, &c, *now, *picked, resp.hover_pos()) {
                     if resp.clicked() {
                         *picked = Some(i);

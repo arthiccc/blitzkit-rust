@@ -45,7 +45,7 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 
 **[ scrolling ]**
 - fixed: scrolling stuttered while an animated camo was playing. the tank is drawn on its own thread now
-- camo pictures load in the background, so the list doesn't wait for ur disk
+- camo and map pictures load in the background, so scrolling doesn't wait for ur disk
 - the mouse wheel glides instead of jumping
 - **hold the middle mouse button** and move to scroll any list or page. let go while moving and it slides on. two ways, pick in **Scrolling** at the top: like a scrollbar, or like a phone. speed is there too
 - idea from the [Scroll Anywhere](https://addons.mozilla.org/firefox/addon/scroll_anywhere/) add-on

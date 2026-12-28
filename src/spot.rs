@@ -9,7 +9,7 @@
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, RichText, Sense, Stroke, Ui};
 
 use crate::data::{roman, Class, Db, Stats, Tank};
-use crate::icons::Icons;
+use crate::icons::{Icons, Thumb};
 use crate::maps::{Canvas, Map};
 use crate::mods::Mods;
 
@@ -199,7 +199,6 @@ impl Spot {
     /// Every map as a small picture to click.
     fn pick_map(&mut self, ui: &mut Ui, db: &Db, icons: &mut Icons) {
         const TILE: f32 = 78.0;
-        let mut fresh = 0;
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         ui.horizontal_wrapped(|ui| {
             for (k, m) in db.maps.iter().enumerate().filter(|(_, m)| !m.is_part()) {
@@ -209,16 +208,10 @@ impl Spot {
                 }
                 let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                 p.rect_filled(rect, 4.0, Color32::from_rgb(24, 30, 34));
-                // two new pictures a frame, so opening a tank doesn't stutter
-                if icons.has_minimap(&m.key) || fresh < 2 {
-                    fresh += !icons.has_minimap(&m.key) as u32;
-                    if let Some(t) = icons.minimap(ui.ctx(), &m.key) {
-                        let on = r.hovered() || self.map == Some(k);
-                        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                        p.image(t.id(), rect, uv, Color32::from_gray(if on { 255 } else { 170 }));
-                    }
-                } else {
-                    ui.ctx().request_repaint();
+                if let Thumb::Ready(t) = icons.minimap(ui.ctx(), &m.key, Some(TILE)) {
+                    let on = r.hovered() || self.map == Some(k);
+                    let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    p.image(t.id(), rect, uv, Color32::from_gray(if on { 255 } else { 170 }));
                 }
                 let g = p.layout(m.name.clone(), FontId::proportional(11.0), Color32::WHITE, TILE - 6.0);
                 let strip = egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - g.size().y - 4.0), rect.max);
@@ -239,14 +232,14 @@ impl Spot {
             // Ghost Factory, or whatever has a picture
             let mut order: Vec<usize> = (0..db.maps.len()).collect();
             order.sort_by_key(|k| db.maps[*k].key != "plant");
-            order.into_iter().find(|k| icons.minimap(ui.ctx(), &db.maps[*k].key).is_some()).unwrap_or(0)
+            order.into_iter().find(|k| icons.has_minimap(&db.maps[*k].key)).unwrap_or(0)
         });
         let m: Option<&Map> = db.maps.get(map);
         let key = m.map(|m| m.key.as_str()).unwrap_or("");
-        let picture = icons.minimap(ui.ctx(), key);
+        let picture = icons.minimap(ui.ctx(), key, None);
         let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
         let c = Canvas::new(rect, key);
-        c.background(ui, picture.as_ref());
+        c.background(ui, &picture);
 
         let half = Map::half(key);
         let place = |p: egui::Pos2| {

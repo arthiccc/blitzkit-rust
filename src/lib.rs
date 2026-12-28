@@ -118,6 +118,8 @@ struct App {
     tour: Option<Tour>,
     armor: ArmorView,
     icons: Icons,
+    /// every way to research the selected tank
+    routes: Option<(usize, Vec<Vec<usize>>)>,
     scrolling: scroll::How,
     wheel: scroll::Wheel,
     /// loaded when first needed
@@ -397,6 +399,7 @@ impl App {
             icons: Icons::new(&PathBuf::new()),
             scrolling: scroll::How::load(cc.storage.and_then(|s| s.get_string("scrolling"))),
             wheel: scroll::Wheel::default(),
+            routes: None,
             focus: None,
             guide: GuideState {
                 goal: guide::Goal::AllRound,
@@ -446,6 +449,7 @@ impl App {
                     self.selected = None;
                     self.compare.clear();
                     self.peers = None;
+                    self.routes = None;
                     self.guide.key = None;
                     self.guide.targets = None;
                     // debug-only helper for screenshots: BLITZKIT_DEMO=compare|<tank key>
@@ -983,7 +987,10 @@ impl App {
             // ------------------------------------------------ tech tree line
             if t.parent.is_some() || !t.children.is_empty() {
                 ui.add_space(4.0);
-                let routes = db.research_routes(i);
+                if self.routes.as_ref().is_none_or(|r| r.0 != i) {
+                    self.routes = Some((i, db.research_routes(i)));
+                }
+                let routes = self.routes.as_ref().map(|r| &r.1[..]).unwrap_or_default();
                 let many = routes.len() > 1;
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Tech tree");

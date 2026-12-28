@@ -4,6 +4,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Color32, ColorImage, FontId, Pos2, Rect, Stroke, TextureHandle, Ui, pos2, vec2};
 
+use crate::icons::Thumb;
 use crate::data::Strings;
 use crate::dvpl;
 
@@ -113,13 +114,13 @@ impl Canvas {
         let k = self.rect.width() / 2.0 / self.half;
         self.rect.center() + vec2(x * k, -z * k)
     }
-    pub fn background(&self, ui: &Ui, picture: Option<&TextureHandle>) {
+    pub fn background(&self, ui: &Ui, picture: &Thumb) {
         let p = ui.painter();
         p.rect_filled(self.rect, 6.0, Color32::from_rgb(24, 30, 34));
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        if let Some(t) = picture {
+        if let Thumb::Ready(t) = picture {
             p.image(t.id(), self.rect, uv, Color32::from_gray(205));
-        } else {
+        } else if let Thumb::Missing = picture {
             // no minimap in this install: a 100 m grid keeps distances readable
             for i in -2..=2 {
                 let d = i as f32 * 100.0;

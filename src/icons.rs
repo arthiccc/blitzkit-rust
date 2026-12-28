@@ -54,8 +54,15 @@ type Key = (String, usize);
 
 struct Job {
     key: Key,
-    /// a camo's pattern instead of an icon
-    pattern: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Icon,
+    /// a camo's pattern
+    Pattern,
+    Minimap,
 }
 
 pub enum Thumb {
@@ -77,9 +84,14 @@ impl Thumbs {
                 }
                 list.extend(jobs.try_iter());
                 // what came into view last goes first
-                let Some(Job { key, pattern }) = list.pop() else { continue };
-                let bitmap = if pattern { files.pattern(&key.0, key.1) } else { files.find(&key.0) };
-                let image = bitmap.map(|b| fit(&b, key.1));
+                let Some(Job { key, kind }) = list.pop() else { continue };
+                let bitmap = match kind {
+                    Kind::Icon => files.find(&key.0),
+                    Kind::Pattern => files.pattern(&key.0, key.1),
+                    Kind::Minimap => files.minimap(key.0.trim_start_matches("minimap/")),
+                };
+                // 0 is as big as the file has it
+                let image = bitmap.map(|b| if key.1 == 0 { ColorImage::from_rgba_unmultiplied([b.w, b.h], &b.px) } else { fit(&b, key.1) });
                 if tx.send((key, image)).is_err() {
                     return;
                 }
@@ -135,20 +147,23 @@ impl Icons {
     /// Read on another thread.
     pub fn thumb(&mut self, ctx: &egui::Context, path: &str, pattern: bool, points: f32) -> Thumb {
         let size = (points * ctx.pixels_per_point()).round().max(1.0) as usize;
+        self.ask(ctx, (path.to_string(), size), if pattern { Kind::Pattern } else { Kind::Icon })
+    }
+
+    fn ask(&mut self, ctx: &egui::Context, key: Key, kind: Kind) -> Thumb {
         let thumbs = self.thumbs.get_or_insert_with(|| Thumbs::start(self.files.data.clone(), ctx.clone()));
         for (key, image) in thumbs.done.try_iter() {
             thumbs.asked.remove(&key);
             let tex = image.map(|i| ctx.load_texture(format!("{}#{}", key.0, key.1), i, egui::TextureOptions::LINEAR));
             self.textures.insert(key, tex);
         }
-        let key = (path.to_string(), size);
         match self.textures.get(&key) {
             Some(Some(t)) => return Thumb::Ready(t.clone()),
             Some(None) => return Thumb::Missing,
             None => {}
         }
         if !thumbs.asked.contains(&key) {
-            if thumbs.ask.send(Job { key: key.clone(), pattern }).is_err() {
+            if thumbs.ask.send(Job { key: key.clone(), kind }).is_err() {
                 return Thumb::Missing;
             }
             thumbs.asked.insert(key);
@@ -156,40 +171,16 @@ impl Icons {
         Thumb::Waiting
     }
 
-    /// Whether the picture has been looked for already.
-    pub fn has_minimap(&self, map: &str) -> bool {
-        self.textures.contains_key(&(format!("minimap/{map}"), 0))
+    /// The in-battle minimap, read on another thread. `points` is the side of a small
+    /// one, None gives the full size.
+    pub fn minimap(&mut self, ctx: &egui::Context, map: &str, points: Option<f32>) -> Thumb {
+        let size = points.map_or(0, |p| (p * ctx.pixels_per_point()).round().max(1.0) as usize);
+        self.ask(ctx, (format!("minimap/{map}"), size), Kind::Minimap)
     }
 
-    /// The in-battle minimap, at full size. Its file name isn't fixed, so this takes
-    /// the biggest picture in the map's folder.
-    pub fn minimap(&mut self, ctx: &egui::Context, map: &str) -> Option<TextureHandle> {
-        let key = (format!("minimap/{map}"), 0);
-        if let Some(t) = self.textures.get(&key) {
-            return t.clone();
-        }
-        let root = "Gfx/UI/BattleScreenHUD/minimap";
-        // "rudniki_02" is a part of "rudniki" and may share its picture
-        let whole = map.trim_end_matches(char::is_numeric).trim_end_matches('_');
-        let mut found: Option<Bitmap> = None;
-        for m in [map, whole] {
-            for f in std::fs::read_dir(self.files.data.join(root).join(m)).into_iter().flatten().flatten() {
-                let name = f.file_name().to_string_lossy().into_owned();
-                let Some(stem) = name.strip_suffix(".packed.webp.dvpl").or(name.strip_suffix(".txt.dvpl")) else { continue };
-                if let Some(b) = self.files.load(&format!("{root}/{m}/{stem}")) {
-                    let square = b.w.min(b.h) * 10 >= b.w.max(b.h) * 9;
-                    if square && b.w >= 64 && found.as_ref().is_none_or(|o| b.w > o.w) {
-                        found = Some(b);
-                    }
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-        }
-        let tex = found.map(|b| ctx.load_texture(&key.0, ColorImage::from_rgba_unmultiplied([b.w, b.h], &b.px), egui::TextureOptions::LINEAR));
-        self.textures.insert(key, tex.clone());
-        tex
+    /// Whether the game folder has a minimap for it.
+    pub fn has_minimap(&self, map: &str) -> bool {
+        self.files.minimaps(map).iter().any(|m| !m.is_empty())
     }
 
     fn sprite(&mut self, ctx: &egui::Context, path: &str, points: f32) -> Option<TextureHandle> {
@@ -209,6 +200,33 @@ impl Icons {
 }
 
 impl Files {
+    /// A map's minimap files, without extensions, then the ones it may share: "rudniki_02"
+    /// is a part of "rudniki". Their names aren't fixed.
+    fn minimaps(&self, map: &str) -> [Vec<String>; 2] {
+        const ROOT: &str = "Gfx/UI/BattleScreenHUD/minimap";
+        [map, map.trim_end_matches(char::is_numeric).trim_end_matches('_')].map(|m| {
+            let names = std::fs::read_dir(self.data.join(ROOT).join(m)).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned());
+            names.filter_map(|n| Some(format!("{ROOT}/{m}/{}", n.strip_suffix(".packed.webp.dvpl").or(n.strip_suffix(".txt.dvpl"))?))).collect()
+        })
+    }
+
+    /// The biggest square picture of a map.
+    fn minimap(&mut self, map: &str) -> Option<Bitmap> {
+        let mut found: Option<Bitmap> = None;
+        for paths in self.minimaps(map) {
+            for b in paths.iter().filter_map(|p| self.load(p)) {
+                let square = b.w.min(b.h) * 10 >= b.w.max(b.h) * 9;
+                if square && b.w >= 64 && found.as_ref().is_none_or(|o| b.w > o.w) {
+                    found = Some(b);
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+
     /// A camo's pattern, at least `size` big.
     fn pattern(&self, path: &str, size: usize) -> Option<Bitmap> {
         let l = crate::texture::small(&self.data.join(path), size).ok()?;
