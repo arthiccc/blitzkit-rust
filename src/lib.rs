@@ -3,6 +3,7 @@
 
 mod accel;
 mod armor;
+mod bait;
 mod audio;
 mod battles;
 mod credits;
@@ -10,6 +11,7 @@ mod data;
 mod dava;
 mod decal;
 mod duel;
+mod top;
 mod dvpl;
 mod filters;
 mod garage;
@@ -169,6 +171,8 @@ enum Pose {
     GunBlock,
     /// hull and turret swinging in front of an enemy
     Wiggle,
+    /// rolling out from behind a wall and back
+    Bait,
 }
 
 /// A turret or gun being dragged: degrees per point of mouse movement.
@@ -202,6 +206,11 @@ struct ArmorView {
     block: Option<(String, Option<guide::GunBlock>)>,
     /// how to wiggle, and what it was worked out for
     wiggle: Option<(String, Option<guide::Wiggle>)>,
+    /// how it does behind a wall, and what that was worked out for
+    bait: Option<(String, Option<bait::Bait>)>,
+    /// what's tried there, and whether it's still his view (not turned by hand)
+    bait_way: Option<bait::Way>,
+    bait_view: bool,
     /// seconds into the swing, and whether it runs
     swing: (f32, bool),
     /// what the barrel does in the current frame
@@ -213,7 +222,7 @@ struct ArmorView {
     frame: Option<raster::Frame>,
     /// seconds the last sharp picture took
     took: f32,
-    last_cam: [f32; 5],
+    last_cam: [f32; 6],
     texture: Option<egui::TextureHandle>,
     /// what the current frame was drawn for
     drawn: String,
@@ -375,6 +384,9 @@ impl App {
                 hug_search: None,
                 block: None,
                 wiggle: None,
+                bait: None,
+                bait_way: None,
+                bait_view: false,
                 swing: (0.0, true),
                 took: 0.0,
                 last_cam: Default::default(),
@@ -501,6 +513,9 @@ impl App {
                             if let Some(b) = self.db.as_ref().and_then(|d| d.tanks.iter().position(|t| t.key == b)) {
                                 self.duel.demo(i, b);
                             }
+                        }
+                        if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("bait") {
+                            self.tab = Tab::Armor;
                         }
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("voices") {
                             self.tab = Tab::Voices;
@@ -936,6 +951,7 @@ impl App {
             duel.show(
                 ui,
                 db,
+                &install,
                 page,
                 &mut |i, l, armor_f| {
                     let t = &db.tanks[i];
@@ -1428,6 +1444,7 @@ impl App {
                 (Pose::FaceHug, "Face hug", "Nose to nose, gun all the way up. Pick how tall the enemy is."),
                 (Pose::GunBlock, "Gun block", "Move the gun and turret and see what the barrel stops"),
                 (Pose::Wiggle, "Wiggle", "How far to swing the hull and turret in front of an enemy, and whether it helps"),
+                (Pose::Bait, "Bait", "Roll out from behind a wall and back so he shoots at armor that holds. Shows if this tank can do it."),
             ] {
                 if ui.selectable_label(av.pose == p, label).on_hover_text(tip).clicked() {
                     new_pose = Some(if av.pose == p { Pose::None } else { p });
@@ -1524,12 +1541,92 @@ impl App {
                 }
             }
         }
+        // ---- bait: out from behind a wall and back
+        let mut baiting = None;
+        if av.pose == Pose::Bait {
+            let l = self.loadout;
+            let key = format!("{i} {l:?} {} {ss:?}", m.armor_f);
+            if av.bait.as_ref().is_none_or(|b| b.0 != key) {
+                let b = bait::Bait::new(raw, t, l, &ss, m.armor_f as f32);
+                av.bait_way = b.as_ref().and_then(|b| b.pick()).map(|b| b.way);
+                av.bait = Some((key, b));
+            }
+            if new_pose == Some(Pose::Bait) {
+                (av.swing, av.bait_view, av.by_hand) = ((0.0, true), true, false);
+                (av.textured, av.mode) = (false, raster::ColorMode::Penetration);
+            }
+            if let Some(b) = av.bait.as_ref().and_then(|b| b.1.as_ref()) {
+                let grade = |g: bait::Grade| match g {
+                    bait::Grade::Yes => ("yes", garage::GREEN),
+                    bait::Grade::Risky => ("risky", garage::ORANGE),
+                    bait::Grade::No => ("no", garage::RED),
+                };
+                let before = av.bait_way;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(if av.swing.1 { "Pause" } else { "Play" }).clicked() {
+                        av.swing.1 = !av.swing.1;
+                        (av.bait_view, av.by_hand) = (true, false);
+                    }
+                    for rear in [true, false] {
+                        let Some(x) = b.best[rear as usize] else { continue };
+                        let (word, color) = grade(x.grade);
+                        let on = av.bait_way.is_some_and(|w| w.rear == rear);
+                        let text = RichText::new(format!("{}: {word}", if rear { "Rear first" } else { "Nose first" })).color(if on { Color32::WHITE } else { color });
+                        if ui.selectable_label(on, text).on_hover_text("Click for the best way to do it").clicked() {
+                            av.bait_way = Some(x.way);
+                        }
+                    }
+                    if let Some(w) = &mut av.bait_way {
+                        let mut angle = w.angle as u32;
+                        ui.add(egui::Slider::new(&mut angle, 10..=60).step_by(bait::STEP as f64).suffix("°").text("hull off him"));
+                        w.angle = angle as usize;
+                        ui.add(egui::Slider::new(&mut w.drive, 0.5..=bait::FAR).fixed_decimals(1).suffix(" m").text("roll out"));
+                    }
+                });
+                if av.bait_way != before {
+                    (av.bait_view, av.by_hand) = (true, false);
+                }
+                match av.bait_way {
+                    Some(w) => {
+                        let now = b.shown(w);
+                        ui.horizontal_wrapped(|ui| {
+                            let exact = now.grade() == bait::Grade::Yes && b.worst(w).grade() != bait::Grade::Yes;
+                            let (text, color) = match now.grade() {
+                                bait::Grade::Yes if exact => ("Only holds if you're exact.", garage::ORANGE),
+                                bait::Grade::Yes => ("This holds.", garage::GREEN),
+                                bait::Grade::Risky => ("Risky, some shots go in.", garage::ORANGE),
+                                bait::Grade::No => ("Don't, he'll get through.", garage::RED),
+                            };
+                            ui.label(RichText::new(text).color(color).strong());
+                            ui.label(format!("{}.", w.say()));
+                            let far = b.limit(w).filter(|d| *d > 0.5 && now.grade() == bait::Grade::Yes).map(|d| format!(" Past {d:.1} m it opens up.")).unwrap_or_default();
+                            let he = if ss.he { " HE still hurts without going in." } else { "" };
+                            ui.label(RichText::new(format!("{:.1} m² shows, {:.0}% of hits on it go in.{far}{he}", now.seen, now.share * 100.0)).weak()).on_hover_text(
+                                "Holds = at most 1 in 10 hits on what shows goes in, and there's no spot to aim at.\nFor \"Rear first\" and \"Nose first\" it also has to hold with the angle 5° off and 30 cm too far.\nWorked out from the armor, for a level enemy about 60 m away and a wall taller than your tank. Your turret looks at him.\nHe can still break a track, and then you're stuck out there.\nThe speed you see isn't the tank's own.",
+                            );
+                        });
+                        if av.bait_view {
+                            if av.swing.1 {
+                                av.swing.0 += ui.input(|i| i.stable_dt).min(0.05);
+                                ui.ctx().request_repaint();
+                            }
+                            let rolled = if av.swing.1 { bait::roll(av.swing.0, w.drive) } else { w.drive };
+                            av.aim = (0.0, w.angle as f32);
+                            baiting = Some((w, rolled));
+                        }
+                    }
+                    None => {
+                        ui.label("Nothing on this tank to bait with against this shell.");
+                    }
+                }
+            }
+        }
         let gun = &t.turrets[self.loadout.turret].guns[self.loadout.gun];
         let more = (stats.depression - gun.depression, stats.elevation - gun.elevation);
         let (up, turn) = match av.pose {
             _ if av.by_hand => av.aim,
             Pose::None => (0.0, 0.0),
-            Pose::GunBlock | Pose::Wiggle => av.aim,
+            Pose::GunBlock | Pose::Wiggle | Pose::Bait => av.aim,
             Pose::HullDown => (-stats.depression as f32, 0.0),
             Pose::FaceHug => (stats.elevation as f32, 0.0),
         };
@@ -1703,6 +1800,15 @@ impl App {
         // ---- viewport
         let size = ui.available_size() - egui::vec2(0.0, 4.0);
         let (rect, resp) = ui.allocate_exact_size(size.max(egui::vec2(200.0, 150.0)), egui::Sense::click_and_drag());
+        let bait_now = av.bait.as_ref().and_then(|b| b.1.as_ref());
+        let mut wall = None;
+        if let (Some((w, rolled)), Some(b), Some(cam)) = (baiting, bait_now, &mut av.cam) {
+            let (c, edge) = b.view(w, rolled, rect.width() / rect.height());
+            // zooming in by hand stays
+            let zoom = if new_pose == Some(Pose::Bait) { c.dist } else { cam.dist };
+            *cam = raster::Camera { dist: zoom, ..c };
+            wall = Some((w, rolled, edge));
+        }
         let cam = av.cam.as_mut().unwrap();
         let eye_cam = *cam;
         let (look_tris, plates) = (&av.look.tris, &av.plates);
@@ -1753,7 +1859,7 @@ impl App {
             }
             ui.ctx().request_repaint();
         } else if resp.dragged() {
-            av.swing.1 = false;
+            (av.swing.1, av.bait_view) = (false, false);
             let d = resp.drag_delta();
             if let Some(g) = grabbed {
                 av.aim = gun.limit(up - d.y * g.up, turn + d.x * g.turn, more);
@@ -1785,7 +1891,7 @@ impl App {
         }
         let mut buttons = vec![];
         // a slow computer gets a coarser picture while the tank moves, sharp once it stops
-        let now = [cam.yaw, cam.pitch, cam.dist, up, turn];
+        let now = [cam.yaw, cam.pitch, cam.dist, up, turn, cam.target[0] + cam.target[2] * 3.0];
         let moving = now != av.last_cam;
         av.last_cam = now;
         let coarse = moving && (if textured { av.look.took } else { av.took }) > 0.020;
@@ -1795,7 +1901,7 @@ impl App {
         let ppp = ui.ctx().pixels_per_point() * if coarse { 0.5 } else { 1.0 };
 
         // ---- camo buttons on the armor. The painted tank has its list
-        if !camos.is_empty() && !textured {
+        if !camos.is_empty() && !textured && wall.is_none() {
             const D: f32 = 52.0;
             let step = D + 8.0;
             let rows = (((rect.height() - 40.0) / step) as usize).max(1);
@@ -1836,8 +1942,8 @@ impl App {
         }
         let (w, h) = ((rect.width() * ppp) as usize, (rect.height() * ppp) as usize);
         let key = format!(
-            "{geo_key}|{:?}|{:.4} {:.4} {:.3}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
-            av.pose, cam.yaw, cam.pitch, cam.dist, av.mode, av.layers, ss.pen, ss.caliber, ss.damage, ss.normalization
+            "{geo_key}|{:?}|{:.4} {:.4} {:.3} {:.3?}|{w}x{h}|{:?}|{:?}|{} {} {} {}",
+            av.pose, cam.yaw, cam.pitch, cam.dist, cam.target, av.mode, av.layers, ss.pen, ss.caliber, ss.damage, ss.normalization
         );
         if key != av.drawn || av.frame.is_none() {
             let began = std::time::Instant::now();
@@ -1863,7 +1969,19 @@ impl App {
         // ---- how good this angle is, and what the colors mean
         let p = ui.painter().with_clip_rect(rect);
         let font = |s| egui::FontId::proportional(s);
-        if let Some(share) = av.share {
+        if let (Some((w, rolled, edge)), Some(b)) = (wall, bait_now) {
+            let focal = rect.height() / 2.0 / (cam.fov / 2.0).tan();
+            let x = (rect.center().x + edge * focal / cam.dist).clamp(rect.left(), rect.right());
+            let side = if w.rear { rect.left() } else { rect.right() };
+            p.rect_filled(egui::Rect::from_two_pos(egui::pos2(x, rect.top()), egui::pos2(side, rect.bottom())), 0.0, Color32::from_rgba_unmultiplied(74, 72, 68, 215));
+            p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0, Color32::from_gray(150)));
+            let at = rect.min + egui::vec2(12.0, 8.0);
+            p.text(at, egui::Align2::LEFT_TOP, format!("{:.0}%", b.shown(w).share * 100.0), font(30.0), Color32::WHITE);
+            p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, "of hits on what shows go in", font(13.0), Color32::from_gray(190));
+            // on the wall, out of the way
+            let corner = if w.rear { rect.min + egui::vec2(12.0, 70.0) } else { rect.right_top() + egui::vec2(-182.0, 34.0) };
+            b.map(&p, egui::Rect::from_min_size(corner, egui::vec2(170.0, 210.0)), w, rolled);
+        } else if let Some(share) = av.share {
             let at = rect.min + egui::vec2(12.0, 8.0);
             p.text(at, egui::Align2::LEFT_TOP, format!("{:.0}%", share * 100.0), font(30.0), Color32::WHITE);
             p.text(at + egui::vec2(0.0, 36.0), egui::Align2::LEFT_TOP, if av.pose == Pose::HullDown { "of hits on the turret go in" } else { "of hits go in from here" }, font(13.0), Color32::from_gray(190));
@@ -1889,7 +2007,9 @@ impl App {
         p.text(rect.right_top() + egui::vec2(-10.0, 10.0), egui::Align2::RIGHT_TOP, "drag the turret or gun to aim, anywhere else to rotate", font(12.0), Color32::from_gray(130));
         armor_legend(&p, rect, av.mode, ss.pen, av.plates.iter().filter(|p| !p.spaced).map(|p| p.thickness).fold(0.0, f32::max));
 
-        show_aim(&p);
+        if wall.is_none() {
+            show_aim(&p);
+        }
         camo_buttons(&p, ui.ctx(), &mut self.icons, &db.camos, &buttons);
 
         // ---- readout next to the mouse

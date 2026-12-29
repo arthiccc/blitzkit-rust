@@ -32,6 +32,9 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 - some tanks are better off standing still, and it says so. E 100: park at 30° and don't swing. light tanks: wiggling only shows more side
 - swinging the turret rarely helps, mostly it's the hull
 - worked out from the armor, for a level enemy in front who shoots at a random moment. the weakest spot stays weak, it's just smaller and harder to hold an aim on
+- **Bait**: roll out from behind a wall and back, so he wastes his shot on armor that holds. says yes, risky or no for ur tank, rear first and nose first, w/ the hull angle and how far to roll out
+- it plays from the enemy's view, w/ a small map from above. sliders to try ur own angle
+- worked out from the armor, for a level enemy and a wall taller than u. he can still break ur track
 - armor tab, **Textured**: every camo now, not just the legendary ones. standard, improved, special, clan, tournament, veteran, rating. search by name, or by what it is: `animated`, `special`, `attachment`, `animated moon`
 - animated camos move. there's a switch if u want them still
 - **attachments** too, on top of any camo
@@ -44,6 +47,9 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 - **if every shot goes in**, and **front to front**, which counts how many frontal shots really pen
 - clips and autoreloaders are counted right. pick the shell, setup, camo, bush, driving or just fired
 - nobody misses and every shot does average damage, so it's a comparison, not a promise
+
+- **Top 10**: the tanks that win the most duels, every tier, w/ a type filter. every tank of the tier fights every other one. click one to put it in ur duel
+- it only tests dueling. speed, camo and how good players do in it don't count
 
 **[ tankopedia ]**
 - **how fast it picks up speed**, on hard, medium and soft ground. an estimate: how much rolling slows a tank isn't in the game files

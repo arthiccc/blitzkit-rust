@@ -157,6 +157,22 @@ pub fn frontal(plates: &[armor::Plate], s: &ShotShell) -> f64 {
     [0.0, 10.0, 20.0].map(|a| share(plates, a, s, 180).0).iter().sum::<f64>() / 3.0
 }
 
+/// `frontal` for many shells at once: the tank is only drawn once per angle.
+pub fn frontal_all(plates: &[armor::Plate], shells: &[ShotShell]) -> Vec<f64> {
+    let mut out = vec![0.0; shells.len()];
+    let Some(first) = shells.first() else { return out };
+    for a in [0.0, 10.0, 20.0] {
+        let mut f = front_frame(plates, a, first, 180);
+        for (s, sum) in shells.iter().zip(&mut out) {
+            for (h, p) in f.hits.iter_mut().zip(plates) {
+                *h = armor::plate_hit(p.thickness, h.angle, s);
+            }
+            *sum += f.through(plates, s).0.unwrap_or(1.0) / 3.0;
+        }
+    }
+    out
+}
+
 /// The tank as a level enemy 60 m away sees it, `angle` degrees off straight-on.
 fn front_frame(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> raster::Frame {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);

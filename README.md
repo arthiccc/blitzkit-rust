@@ -63,6 +63,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 - **grab the turret or gun and drag it**, stops at the gun's real limits. double-click = straight
 - **gun block**: the barrel's real hitbox, sliders for gun + turret, and the best block position for every tank. shows what the barrel stops from the enemy's view
 - **wiggle**: how far to swing the hull + turret, played at the tank's real turn speed. only tells u to swing if it beats standing at the best angle
+- **bait**: can ur tank bait shots at a corner? rear first or nose first, the hull angle, how far to roll out before it opens up. played from the enemy's view
 - **every camo + attachment** on the textured tank: standard to legendary, tournament, veteran, rating, animated ones move. searchable, only what that tank can wear
 - **tracks + wheels** count too: the shell loses their armor once and flies on
 - toggle primary armor, spaced armor, mantlet, barrel, tracks
@@ -75,6 +76,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 
 **duel**
 - two tanks: who sees who first, who wins and w/ how much HP left, how many frontal shots really pen, how fast they pick up speed
+- top 10 duelists of every tier, w/ a type filter
 
 **crew voices**
 - every crew line in the game, playable: 36 situations, ~150 clips per language

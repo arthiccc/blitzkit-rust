@@ -11,6 +11,7 @@ use crate::guide;
 use crate::mods::{Mods, Setup};
 use crate::spot;
 use crate::thousands;
+use crate::top::Top;
 
 const SIDES: [Color32; 2] = [Color32::from_rgb(110, 180, 255), Color32::from_rgb(255, 170, 70)];
 const BETTER: Color32 = Color32::from_rgb(120, 210, 120);
@@ -46,11 +47,14 @@ pub struct Duel {
     ground: usize,
     /// share of frontal shots that go in, by everything it depends on
     fronts: HashMap<String, Option<f64>>,
+    /// the ranking, and whether it's open instead of the duel
+    top: Top,
+    ranking: bool,
 }
 
 impl Default for Duel {
     fn default() -> Self {
-        Duel { sides: Default::default(), active: 0, skill: 7, bush: 50.0, ground: 1, fronts: HashMap::new() }
+        Duel { sides: Default::default(), active: 0, skill: 7, bush: 50.0, ground: 1, fronts: HashMap::new(), top: Top::default(), ranking: false }
     }
 }
 
@@ -85,7 +89,7 @@ fn shots_by(s: &Stats, t: f64) -> u32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum End {
+pub enum End {
     /// side, and the health it has left
     Wins(usize, f64),
     Both,
@@ -93,14 +97,14 @@ enum End {
     Neither,
 }
 
-struct Fight {
+pub struct Fight {
     shots: [Option<u32>; 2],
     times: [Option<f64>; 2],
-    end: End,
+    pub end: End,
 }
 
 /// Both start loaded and fire at once. `through` is the share of each side's shots that go in.
-fn fight(s: [&Stats; 2], through: [f64; 2]) -> Fight {
+pub fn fight(s: [&Stats; 2], through: [f64; 2]) -> Fight {
     let shots = [0, 1].map(|k| {
         let hits = (s[1 - k].hp / s[k].damage.max(1e-9)).ceil().max(1.0);
         (through[k] >= 0.02 && s[k].damage > 0.0).then(|| (hits / through[k] - 1e-9).ceil() as u32)
@@ -118,7 +122,7 @@ fn fight(s: [&Stats; 2], through: [f64; 2]) -> Fight {
 
 impl Duel {
     pub fn clear(&mut self) {
-        *self = Duel { skill: self.skill, bush: self.bush, ground: self.ground, ..Default::default() };
+        *self = Duel { skill: self.skill, bush: self.bush, ground: self.ground, ranking: self.ranking, ..Default::default() };
     }
 
     /// The tank to mark in the list.
@@ -128,6 +132,7 @@ impl Duel {
 
     /// A tank clicked in the list. True when both sides have one.
     pub fn pick(&mut self, i: usize) -> bool {
+        self.ranking = false;
         let s = &mut self.sides[self.active];
         (s.tank, s.shell) = (Some(i), 0);
         if self.sides[1 - self.active].tank.is_none() {
@@ -140,6 +145,7 @@ impl Duel {
         &mut self,
         ui: &mut Ui,
         db: &Db,
+        install: &std::path::Path,
         page: Option<Page>,
         plates: &mut dyn FnMut(usize, Loadout, f32) -> Option<Vec<Plate>>,
         plan: &mut dyn FnMut(usize) -> Option<Setup>,
@@ -151,10 +157,19 @@ impl Duel {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Duel").size(26.0).strong());
-            if ui.button("Swap sides").clicked() {
+            ui.selectable_value(&mut self.ranking, false, "Two tanks");
+            ui.selectable_value(&mut self.ranking, true, "Top 10").on_hover_text("The tanks of a tier that win the most duels");
+            if !self.ranking && ui.button("Swap sides").clicked() {
                 self.sides.swap(0, 1);
             }
         });
+        if self.ranking {
+            let like = self.sides[self.active].tank.map(|i| db.tanks[i].tier);
+            if let Some(i) = self.top.show(ui, db, install, like) {
+                self.pick(i);
+            }
+            return;
+        }
         let width = ui.available_width().min(940.0);
         let half = (width - 12.0) / 2.0;
         let mut picked = [None, None];
@@ -363,6 +378,7 @@ impl Duel {
         self.clear();
         self.pick(a);
         self.pick(b);
+        self.ranking = std::env::var("BLITZKIT_DEMO_TOP").is_ok();
     }
 }
 
