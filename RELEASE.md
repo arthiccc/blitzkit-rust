@@ -20,6 +20,8 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 
 **needs:** world of tanks blitz from **steam**, on the same pc. the microsoft store version doesn't work. if windows says `VCRUNTIME140.dll` is missing, install microsoft's [visual c++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe). it never writes to the game folder.
 
+![the IS-7 rolling out from behind a wall to bait a shot, rear first and nose first, then a duel against the Leopard 1](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/bait.gif)
+
 ![picking animated camos and a snowman for the IS-7 from the list](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/camos.gif)
 
 ![the IS-7 swinging its hull with the turret staying on the enemy](https://raw.githubusercontent.com/arthiccc/blitzkit-rust/main/docs/wiggle.gif)
@@ -47,7 +49,6 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 - **if every shot goes in**, and **front to front**, which counts how many frontal shots really pen
 - clips and autoreloaders are counted right. pick the shell, setup, camo, bush, driving or just fired
 - nobody misses and every shot does average damage, so it's a comparison, not a promise
-
 - **Top 10**: the tanks that win the most duels, every tier, w/ a type filter. every tank of the tier fights every other one. click one to put it in ur duel
 - it only tests dueling. speed, camo and how good players do in it don't count
 

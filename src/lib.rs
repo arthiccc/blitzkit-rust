@@ -1574,6 +1574,7 @@ impl App {
                         let text = RichText::new(format!("{}: {word}", if rear { "Rear first" } else { "Nose first" })).color(if on { Color32::WHITE } else { color });
                         if ui.selectable_label(on, text).on_hover_text("Click for the best way to do it").clicked() {
                             av.bait_way = Some(x.way);
+                            av.swing.0 = 0.0;
                         }
                     }
                     if let Some(w) = &mut av.bait_way {
