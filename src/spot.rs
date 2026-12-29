@@ -114,17 +114,17 @@ type Line = (&'static str, f64, Option<Color32>, &'static str);
 
 /// How well the tank hides, from 0 to 1.
 #[derive(Clone, Copy)]
-struct Camo {
-    still: f64,
-    moving: f64,
+pub struct Camo {
+    pub still: f64,
+    pub moving: f64,
     /// what's left of it after a shot, as a factor
-    fired: f64,
+    pub fired: f64,
 }
 
 /// The skill multiplies the tank's own camo, then the net and the paint are added
 /// (measured by the Blitz community; the garage adds the skill up wrong). A shot
 /// takes the same share of all of it.
-fn camo(s: &Stats, net: [f64; 2], skill: f64, paint: f64) -> Camo {
+pub fn camo(s: &Stats, net: [f64; 2], skill: f64, paint: f64) -> Camo {
     let total = |all: f64, net: f64| (all - net) * (1.0 + skill) + net + paint;
     Camo { still: total(s.camo_still, net[0]), moving: total(s.camo_moving, net[1]), fired: s.gun.invis_at_shot }
 }

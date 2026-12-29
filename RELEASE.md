@@ -39,7 +39,15 @@ to check ur copy, run `Get-FileHash blitzkit-rust.exe` in powershell. it should 
 - not shown: the metal + bumpy finish some camos have, and moving parts on attachments
 - a link to blitzkit's module view, next to the wotinspector one
 
+**[ duel ]** new tab
+- two tanks against each other: who sees who first, who wins + w/ how much HP left, and every number side by side
+- **if every shot goes in**, and **front to front**, which counts how many frontal shots really pen
+- clips and autoreloaders are counted right. pick the shell, setup, camo, bush, driving or just fired
+- nobody misses and every shot does average damage, so it's a comparison, not a promise
+
 **[ tankopedia ]**
+- **how fast it picks up speed**, on hard, medium and soft ground. an estimate: how much rolling slows a tank isn't in the game files
+- fixed: scrolling stuttered here too
 - fixed: "leads to" showed the wrong XP when a tank can be researched from two others. Tiger I to Tiger II is 78,000, not 108,000
 - every research route is listed now, w/ the one that costs the least XP marked
 

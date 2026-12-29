@@ -1,6 +1,7 @@
 //! BlitzKit Rust: World of Tanks Blitz tank stats, armor, replays and maps, read from
 //! the local game files.
 
+mod accel;
 mod armor;
 mod audio;
 mod battles;
@@ -8,6 +9,7 @@ mod credits;
 mod data;
 mod dava;
 mod decal;
+mod duel;
 mod dvpl;
 mod filters;
 mod garage;
@@ -74,6 +76,7 @@ enum Tab {
     Tankopedia,
     Armor,
     Compare,
+    Duel,
     Voices,
     Replays,
     Maps,
@@ -118,6 +121,7 @@ struct App {
     tour: Option<Tour>,
     armor: ArmorView,
     icons: Icons,
+    duel: duel::Duel,
     /// every way to research the selected tank
     routes: Option<(usize, Vec<Vec<usize>>)>,
     scrolling: scroll::How,
@@ -400,6 +404,7 @@ impl App {
             scrolling: scroll::How::load(cc.storage.and_then(|s| s.get_string("scrolling"))),
             wheel: scroll::Wheel::default(),
             routes: None,
+            duel: duel::Duel::default(),
             focus: None,
             guide: GuideState {
                 goal: guide::Goal::AllRound,
@@ -450,6 +455,7 @@ impl App {
                     self.compare.clear();
                     self.peers = None;
                     self.routes = None;
+                    self.duel.clear();
                     self.guide.key = None;
                     self.guide.targets = None;
                     // debug-only helper for screenshots: BLITZKIT_DEMO=compare|<tank key>
@@ -488,6 +494,13 @@ impl App {
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("ping") {
                             self.tab = Tab::Ping;
                             self.ping.demo(self.path.trim());
+                        }
+                        // duel:<other tank's key>
+                        if let Some(b) = std::env::var("BLITZKIT_DEMO_TAB").ok().as_deref().and_then(|v| v.strip_prefix("duel:")) {
+                            self.tab = Tab::Duel;
+                            if let Some(b) = self.db.as_ref().and_then(|d| d.tanks.iter().position(|t| t.key == b)) {
+                                self.duel.demo(i, b);
+                            }
                         }
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("voices") {
                             self.tab = Tab::Voices;
@@ -542,25 +555,11 @@ impl App {
 
     fn ensure_guide(&mut self) {
         let (Some(db), Some(i)) = (&self.db, self.selected) else { return };
-        let (t, l) = (&db.tanks[i], self.loadout);
+        let l = self.loadout;
         let key = (i, [l.turret, l.gun, l.engine, l.chassis], self.guide.goal);
         if self.guide.key != Some(key) {
             let install = PathBuf::from(self.path.trim());
-            let raw = self.armor.raw.entry(i).or_insert_with(|| armor::load_raw(&install, t));
-            let front = raw.as_ref().ok().zip(guide::usual_shell(db, t.tier, None, false)).and_then(|(r, s)| guide::front(r, t, l, &s));
-            if self.guide.targets.as_ref().is_none_or(|x| x.0 != t.tier) {
-                let mut plates = vec![];
-                for j in guide::target_tanks(db, t.tier, 10) {
-                    let o = &db.tanks[j];
-                    let raw = self.armor.raw.entry(j).or_insert_with(|| armor::load_raw(&install, o));
-                    if let Ok(r) = raw {
-                        plates.push(armor::assemble(r, o, o.top_loadout(), 1.0));
-                    }
-                }
-                self.guide.targets = Some((t.tier, plates));
-            }
-            let gain = self.guide.targets.as_ref().and_then(|x| guide::pen_gain(t, l, &x.1));
-            self.guide.plan = guide::plan(db, i, l, self.guide.goal, front, gain);
+            self.guide.plan = make_plan(db, &install, &mut self.armor.raw, &mut self.guide.targets, i, l, self.guide.goal);
             self.guide.key = Some(key);
         }
         if self.guide.auto_fit && self.guide.fitted_for != Some(key) {
@@ -629,7 +628,7 @@ impl eframe::App for App {
         if self.db.is_some() {
             if narrow {
                 self.small_bar(ui);
-                if self.list_open && matches!(self.tab, Tab::Tankopedia | Tab::Armor | Tab::Replays | Tab::Maps) {
+                if self.list_open && matches!(self.tab, Tab::Tankopedia | Tab::Armor | Tab::Duel | Tab::Replays | Tab::Maps) {
                     egui::CentralPanel::default().show(ui, |ui| self.list(ui));
                     return;
                 }
@@ -651,13 +650,14 @@ impl eframe::App for App {
                 return;
             }
             if !narrow {
-                ui.horizontal(|ui| self.tabs(ui));
+                ui.horizontal_wrapped(|ui| self.tabs(ui));
                 ui.separator();
             }
             match self.tab {
                 Tab::Tankopedia => self.tankopedia(ui),
                 Tab::Armor => self.armor_view(ui),
                 Tab::Compare => self.compare_view(ui),
+                Tab::Duel => self.duel_view(ui),
                 Tab::Replays | Tab::Maps => {
                     let Some(db) = &self.db else { return };
                     if self.tab == Tab::Maps {
@@ -834,6 +834,7 @@ impl App {
         ui.selectable_value(&mut self.tab, Tab::Tankopedia, "Tankopedia");
         ui.selectable_value(&mut self.tab, Tab::Armor, "Armor");
         ui.selectable_value(&mut self.tab, Tab::Compare, format!("Compare ({})", self.compare.len()));
+        ui.selectable_value(&mut self.tab, Tab::Duel, "Duel");
         ui.selectable_value(&mut self.tab, Tab::Voices, "Crew voices");
         ui.selectable_value(&mut self.tab, Tab::Replays, "Replays");
         ui.selectable_value(&mut self.tab, Tab::Maps, "Maps");
@@ -895,12 +896,14 @@ impl App {
                 ui.label("No tank matches all of these filters.");
             }
 
+            let duel = self.tab == Tab::Duel;
+            let marked = if duel { self.duel.tank() } else { self.selected };
             let mut clicked = if did.enter { rows.first().copied() } else { None };
             const ROW: f32 = 24.0;
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::vertical().auto_shrink(false);
             if std::mem::take(&mut self.reveal) {
-                if let Some(at) = rows.iter().position(|i| self.selected == Some(*i)) {
+                if let Some(at) = rows.iter().position(|i| marked == Some(*i)) {
                     area = area.vertical_scroll_offset((at as f32 * ROW - 160.0).max(0.0));
                 }
             }
@@ -910,14 +913,39 @@ impl App {
             }
             scroll::show_rows(ui, "tanks", area, ROW, rows.len(), |ui, range| {
                 for &i in &rows[range] {
-                    if tank_row(ui, &mut self.icons, &db.tanks[i], self.selected == Some(i), self.sort.text(i)).clicked() {
+                    if tank_row(ui, &mut self.icons, &db.tanks[i], marked == Some(i), self.sort.text(i)).clicked() {
                         clicked = Some(i);
                     }
                 }
             });
-            if let Some(i) = clicked {
-                self.select(i);
+            match clicked {
+                Some(i) if duel => self.list_open = !self.duel.pick(i),
+                Some(i) => self.select(i),
+                None => {}
             }
+    }
+
+    fn duel_view(&mut self, ui: &mut egui::Ui) {
+        let Some(db) = &self.db else { return };
+        let install = PathBuf::from(self.path.trim());
+        let page = self.selected.map(|i| (i, self.loadout, &self.setup));
+        let models = std::cell::RefCell::new(&mut self.armor.raw);
+        let targets = &mut self.guide.targets;
+        let duel = &mut self.duel;
+        scroll::show(ui, "duel", egui::ScrollArea::vertical().auto_shrink(false), |ui| {
+            duel.show(
+                ui,
+                db,
+                page,
+                &mut |i, l, armor_f| {
+                    let t = &db.tanks[i];
+                    let mut models = models.borrow_mut();
+                    let raw = models.entry(i).or_insert_with(|| armor::load_raw(&install, t));
+                    raw.as_ref().ok().map(|r| armor::assemble(r, t, l, armor_f))
+                },
+                &mut |i| make_plan(db, &install, &mut models.borrow_mut(), targets, i, db.tanks[i].top_loadout(), guide::Goal::AllRound).map(|p| p.setup),
+            );
+        });
     }
 
     fn tankopedia(&mut self, ui: &mut egui::Ui) {
@@ -1103,6 +1131,9 @@ impl App {
             let peers = self.peers.as_ref().map(|p| &p.values).unwrap_or(&empty);
 
             stat_table(ui, &all_rows, peers);
+
+            ui.add_space(6.0);
+            accel::show(ui, &s);
 
             ui.add_space(6.0);
             self.spot.show(ui, db, t, &s, &m, &mut self.icons);
@@ -2427,4 +2458,31 @@ fn thousands(v: f64) -> String {
         out.push(c);
     }
     if v < 0.0 { format!("-{out}") } else { out }
+}
+
+/// The best setup for a tank, from its own armor and that of the heavies it meets.
+fn make_plan(
+    db: &Db,
+    install: &std::path::Path,
+    raw: &mut HashMap<usize, Result<armor::RawModel, String>>,
+    targets: &mut Option<(u32, Vec<Vec<armor::Plate>>)>,
+    i: usize,
+    l: Loadout,
+    goal: guide::Goal,
+) -> Option<guide::Plan> {
+    let t = &db.tanks[i];
+    let own = raw.entry(i).or_insert_with(|| armor::load_raw(install, t));
+    let front = own.as_ref().ok().zip(guide::usual_shell(db, t.tier, None, false)).and_then(|(r, s)| guide::front(r, t, l, &s));
+    if targets.as_ref().is_none_or(|x| x.0 != t.tier) {
+        let mut plates = vec![];
+        for j in guide::target_tanks(db, t.tier, 10) {
+            let o = &db.tanks[j];
+            if let Ok(r) = raw.entry(j).or_insert_with(|| armor::load_raw(install, o)) {
+                plates.push(armor::assemble(r, o, o.top_loadout(), 1.0));
+            }
+        }
+        *targets = Some((t.tier, plates));
+    }
+    let gain = targets.as_ref().and_then(|x| guide::pen_gain(t, l, &x.1));
+    guide::plan(db, i, l, goal, front, gain)
 }

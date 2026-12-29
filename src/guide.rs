@@ -152,6 +152,11 @@ fn share(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> (f64,
     (all.unwrap_or(1.0), tur.unwrap_or(1.0))
 }
 
+/// Share of evenly spread hits from the front that go in: the average of straight on, 10 and 20° off.
+pub fn frontal(plates: &[armor::Plate], s: &ShotShell) -> f64 {
+    [0.0, 10.0, 20.0].map(|a| share(plates, a, s, 180).0).iter().sum::<f64>() / 3.0
+}
+
 /// The tank as a level enemy 60 m away sees it, `angle` degrees off straight-on.
 fn front_frame(plates: &[armor::Plate], angle: f32, s: &ShotShell, px: usize) -> raster::Frame {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);

@@ -73,6 +73,9 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 **compare**
 - up to 6 tanks side by side, best stat goes green
 
+**duel**
+- two tanks: who sees who first, who wins and w/ how much HP left, how many frontal shots really pen, how fast they pick up speed
+
 **crew voices**
 - every crew line in the game, playable: 36 situations, ~150 clips per language
 - grouped by nation + country (polish crew for polish tanks, girls und panzer etc). ▶ Crew button on every tank page
