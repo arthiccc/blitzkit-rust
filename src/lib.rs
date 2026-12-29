@@ -125,7 +125,7 @@ struct App {
     icons: Icons,
     duel: duel::Duel,
     /// every way to research the selected tank
-    routes: Option<(usize, Vec<Vec<usize>>)>,
+    routes: Option<(usize, Vec<Vec<usize>>, Vec<data::Detour>)>,
     scrolling: scroll::How,
     wheel: scroll::Wheel,
     /// loaded when first needed
@@ -1032,17 +1032,16 @@ impl App {
             if t.parent.is_some() || !t.children.is_empty() {
                 ui.add_space(4.0);
                 if self.routes.as_ref().is_none_or(|r| r.0 != i) {
-                    self.routes = Some((i, db.research_routes(i)));
+                    let routes = db.research_routes(i);
+                    let detours = db.detours(&routes);
+                    self.routes = Some((i, routes, detours));
                 }
                 let routes = self.routes.as_ref().map(|r| &r.1[..]).unwrap_or_default();
-                let many = routes.len() > 1;
+                let detours = self.routes.as_ref().map(|r| &r.2[..]).unwrap_or_default();
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Tech tree");
-                    if many {
-                        ui.label(RichText::new(format!("{} ways to get here from tier I", routes.len())).weak());
-                    }
                     if !t.children.is_empty() {
-                        ui.label(RichText::new(if many { "•  leads to" } else { "leads to" }).weak());
+                        ui.label(RichText::new("leads to").weak());
                     }
                     for c in &t.children {
                         let ct = &db.tanks[*c];
@@ -1053,30 +1052,53 @@ impl App {
                         }
                     }
                 });
-                const SHOWN: usize = 6;
-                for line in routes.iter().take(SHOWN) {
-                    let (xp, credits) = db.line_cost(line);
-                    ui.horizontal_wrapped(|ui| {
-                        for (n, j) in line.iter().enumerate() {
-                            let lt = &db.tanks[*j];
-                            if n > 0 {
-                                ui.label(RichText::new("›").weak());
-                            }
-                            let txt = format!("{} {}", roman(lt.tier), lt.name);
-                            let step = n.checked_sub(1).and_then(|k| db.xp_from(line[k], *j)).unwrap_or(0.0);
-                            let tip = format!("{} XP • {} credits", thousands(step), thousands(lt.price));
-                            if ui.selectable_label(*j == i, txt).on_hover_text(tip).clicked() && *j != i {
-                                go_to = Some(*j);
-                            }
+                // tanks in a row; `from` is what the first one is researched from
+                let mut steps = |ui: &mut egui::Ui, line: &[usize], from: Option<usize>| {
+                    for (n, j) in line.iter().enumerate() {
+                        let lt = &db.tanks[*j];
+                        if n > 0 {
+                            ui.label(RichText::new("›").weak());
                         }
+                        let before = n.checked_sub(1).map(|k| line[k]).or(from);
+                        let step = before.and_then(|b| db.xp_from(b, *j)).unwrap_or(0.0);
+                        let tip = format!("{} XP • {} credits", thousands(step), thousands(lt.price));
+                        if ui.selectable_label(*j == i, format!("{} {}", roman(lt.tier), lt.name)).on_hover_text(tip).clicked() && *j != i {
+                            go_to = Some(*j);
+                        }
+                    }
+                };
+                if let Some(main) = routes.first() {
+                    let (xp, credits) = db.line_cost(main);
+                    ui.horizontal_wrapped(|ui| {
+                        steps(ui, main, None);
                         ui.label(RichText::new(format!("{} XP, {} credits", thousands(xp), thousands(credits))).weak());
-                        if many && xp <= db.line_cost(&routes[0]).0 {
+                        if detours.first().is_some_and(|d| d.xp > 0.0) {
                             ui.label(RichText::new("least XP").color(garage::ORANGE));
                         }
                     });
-                }
-                if routes.len() > SHOWN {
-                    ui.weak(format!("and {} more, none of them cheaper", routes.len() - SHOWN));
+                    const SHOWN: usize = 6;
+                    for d in detours.iter().take(SHOWN) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("or").weak());
+                            let from = d.instead.first().and_then(|f| main.iter().position(|x| x == f)).and_then(|p| p.checked_sub(1)).map(|p| main[p]);
+                            steps(ui, &d.steps, from);
+                            let name = |j: &usize| format!("{} {}", roman(db.tanks[*j].tier), db.tanks[*j].name);
+                            let instead = match &d.instead[..] {
+                                [] => "as an extra step".into(),
+                                [one] => format!("instead of {}", name(one)),
+                                [a, .., b] => format!("instead of {} to {}", name(a), name(b)),
+                            };
+                            ui.label(RichText::new(instead).weak());
+                            if d.xp > 0.0 {
+                                ui.label(RichText::new(format!("+{} XP", thousands(d.xp))).color(garage::ORANGE));
+                            } else {
+                                ui.label(RichText::new("same XP").color(garage::GREEN));
+                            }
+                        });
+                    }
+                    if detours.len() > SHOWN {
+                        ui.weak(format!("and {} more, none of them cheaper", detours.len() - SHOWN));
+                    }
                 }
             }
             ui.separator();

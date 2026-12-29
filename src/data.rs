@@ -668,6 +668,31 @@ impl Db {
         out
     }
 
+    /// What can be swapped in the first of these routes to get the others, the least
+    /// extra XP first. Each part is listed once, however many routes it's in.
+    pub fn detours(&self, routes: &[Vec<usize>]) -> Vec<Detour> {
+        let Some(main) = routes.first() else { return vec![] };
+        let mut out: Vec<Detour> = vec![];
+        for r in &routes[1..] {
+            // the next tank of the main route and of this one after the last they share
+            let (mut m, mut k) = (0, 0);
+            for (n, tank) in r.iter().enumerate() {
+                let Some(at) = main.iter().skip(m).position(|x| x == tank).map(|p| p + m) else { continue };
+                if at > m || n > k {
+                    let (steps, instead) = (r[k..n].to_vec(), main[m..at].to_vec());
+                    if !out.iter().any(|d| d.steps == steps && d.instead == instead) {
+                        let whole = [&main[..m], &steps, &main[at..]].concat();
+                        let xp = self.line_cost(&whole).0 - self.line_cost(main).0;
+                        out.push(Detour { steps, instead, xp });
+                    }
+                }
+                (m, k) = (at + 1, n + 1);
+            }
+        }
+        out.sort_by(|a, b| a.xp.total_cmp(&b.xp));
+        out
+    }
+
     /// The tanks you can research `i` from. Ones no longer in the game only count
     /// when there is nothing else.
     fn leads(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
@@ -1361,9 +1386,36 @@ pub fn roman(n: u32) -> &'static str {
         .unwrap_or("?")
 }
 
+/// A part of a research route that can be done another way.
+pub struct Detour {
+    pub steps: Vec<usize>,
+    /// what it replaces
+    pub instead: Vec<usize>,
+    /// how much more XP it costs
+    pub xp: f64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Five ways to the Jagdpanzer E 100, but only three things to choose.
+    #[test]
+    fn detours_say_each_part_once() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = load(std::path::Path::new(&p)).unwrap();
+        let Some(i) = db.tanks.iter().position(|t| t.key == "JagdPz_E100") else { return };
+        let routes = db.research_routes(i);
+        if routes.len() != 5 {
+            return;
+        }
+        let key = |v: &[usize]| v.iter().map(|j| db.tanks[*j].key.as_str()).collect::<Vec<_>>().join(" ");
+        let got: Vec<_> = db.detours(&routes).iter().map(|d| (key(&d.steps), key(&d.instead), d.xp)).collect();
+        println!("{} | {got:?}", key(&routes[0]));
+        assert_eq!(got.len(), 3);
+        assert_eq!(got.iter().map(|g| g.2).collect::<Vec<_>>(), [0.0, 10_700.0, 66_070.0]);
+        assert_eq!(got[1].1, "Nashorn");
+    }
 
     /// Tiger II can be had from Panther I or Tiger I, for different XP.
     #[test]
