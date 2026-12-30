@@ -7,7 +7,9 @@ use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui, p
 use crate::accel::{self, Run};
 use crate::armor::{Plate, ShotShell};
 use crate::data::{Db, GunType, Loadout, Stats, Tank, roman};
+use crate::garage;
 use crate::guide;
+use crate::icons::Icons;
 use crate::mods::{Mods, Setup};
 use crate::spot;
 use crate::thousands;
@@ -16,33 +18,75 @@ use crate::top::Top;
 const SIDES: [Color32; 2] = [Color32::from_rgb(110, 180, 255), Color32::from_rgb(255, 170, 70)];
 const BETTER: Color32 = Color32::from_rgb(120, 210, 120);
 
-#[derive(Clone, Copy, PartialEq, Default)]
-enum Kit {
-    #[default]
-    None,
-    Best,
-    /// what's picked on its Tankopedia page
-    Page,
-}
+/// How many rows show before "More stats".
+const MAIN_ROWS: usize = 10;
 
-#[derive(Default)]
+/// How it moves, as far as hiding goes.
+const MOVES: [(&str, &str); 3] = [
+    ("Moving", "Hides worse, and a camouflage net gives half."),
+    ("Stopped", "Hides as a still tank, but the camouflage net isn't at full yet."),
+    ("Stopped 3 s+", "The camouflage net gives everything."),
+];
+
 struct Side {
     tank: Option<usize>,
-    shell: usize,
-    kit: Kit,
-    moving: bool,
-    bush: bool,
+    loadout: Loadout,
+    setup: Setup,
+    /// place in `MOVES`
+    moves: usize,
+    bushes: usize,
     fired: bool,
     /// 0 for no camouflage, then weakest to strongest
     paint: usize,
-    best: Option<(usize, Setup)>,
+    crew: Crew,
+}
+
+impl Default for Side {
+    fn default() -> Self {
+        Side { tank: None, loadout: Loadout::default(), setup: Setup::default(), moves: 2, bushes: 0, fired: false, paint: 0, crew: Crew::default() }
+    }
+}
+
+/// The crew's skills. The ones that need a kill, low health or two enemies around
+/// don't work at the start of a duel, and the ones that are a chance aren't counted.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Crew {
+    level: u32,
+    /// Deadly Accuracy: all allies are dead
+    alone: bool,
+    /// Close Combat Master: the enemy is within 30 m
+    close: bool,
+}
+
+impl Default for Crew {
+    fn default() -> Self {
+        Crew { level: 7, alone: false, close: false }
+    }
+}
+
+impl Crew {
+    fn apply(&self, s: &mut Stats, skills: &HashMap<&'static str, f64>) {
+        let by = |key: &str| self.level as f64 * skills.get(key).copied().unwrap_or(0.0);
+        s.disp_move *= 1.0 - by("smooth_driving");
+        s.disp_rotation *= 1.0 - by("smooth_turn");
+        s.disp_turret *= 1.0 - by("smooth_turret");
+        s.disp_after_shot *= 1.0 - by("soft_recoil");
+        s.hull_traverse *= 1.0 + by("virtuoso");
+        s.track_repair /= 1.0 + by("repair");
+        if self.alone {
+            s.view_range *= 1.0 + by("deadly_accuracy");
+            s.aim_time /= 1.0 + by("deadly_accuracy");
+        }
+        if self.close {
+            s.turret_traverse *= 1.0 + by("close_combat_master");
+        }
+    }
 }
 
 pub struct Duel {
     sides: [Side; 2],
     /// the side a click in the tank list fills
     active: usize,
-    skill: u32,
     bush: f64,
     ground: usize,
     /// share of frontal shots that go in, by everything it depends on
@@ -54,7 +98,7 @@ pub struct Duel {
 
 impl Default for Duel {
     fn default() -> Self {
-        Duel { sides: Default::default(), active: 0, skill: 7, bush: 50.0, ground: 1, fronts: HashMap::new(), top: Top::default(), ranking: false }
+        Duel { sides: Default::default(), active: 0, bush: 50.0, ground: 1, fronts: HashMap::new(), top: Top::default(), ranking: false }
     }
 }
 
@@ -120,9 +164,23 @@ pub fn fight(s: [&Stats; 2], through: [f64; 2]) -> Fight {
     Fight { shots, times, end: End::Wins(winner, (s[winner].hp - taken).max(1.0)) }
 }
 
+/// How well one side hides with all it's doing.
+fn hiding(side: &Side, s: &Stats, net: [f64; 2], per_level: f64, paint: f64, bush: f64) -> f64 {
+    let skill = side.crew.level as f64 * per_level;
+    let c = spot::camo(s, net, skill, paint);
+    let own = match side.moves {
+        0 => c.moving,
+        1 => c.still - net[0] + net[1],
+        _ => c.still,
+    };
+    // the bush right in front of the gun stops counting once it fires
+    let bushes = side.bushes.saturating_sub(side.fired as usize);
+    own * if side.fired { c.fired } else { 1.0 } + bushes as f64 * bush
+}
+
 impl Duel {
     pub fn clear(&mut self) {
-        *self = Duel { skill: self.skill, bush: self.bush, ground: self.ground, ranking: self.ranking, ..Default::default() };
+        *self = Duel { bush: self.bush, ground: self.ground, ranking: self.ranking, ..Default::default() };
     }
 
     /// The tank to mark in the list.
@@ -131,10 +189,13 @@ impl Duel {
     }
 
     /// A tank clicked in the list. True when both sides have one.
-    pub fn pick(&mut self, i: usize) -> bool {
+    pub fn pick(&mut self, db: &Db, i: usize) -> bool {
         self.ranking = false;
         let s = &mut self.sides[self.active];
-        (s.tank, s.shell) = (Some(i), 0);
+        if s.tank != Some(i) {
+            // the crew and what the tank is doing stay, what's fitted doesn't fit another tank
+            (s.tank, s.loadout, s.setup) = (Some(i), db.tanks[i].top_loadout(), Setup::default());
+        }
         if self.sides[1 - self.active].tank.is_none() {
             self.active = 1 - self.active;
         }
@@ -146,55 +207,41 @@ impl Duel {
         ui: &mut Ui,
         db: &Db,
         install: &std::path::Path,
+        icons: &mut Icons,
         page: Option<Page>,
         plates: &mut dyn FnMut(usize, Loadout, f32) -> Option<Vec<Plate>>,
         plan: &mut dyn FnMut(usize) -> Option<Setup>,
     ) {
         if let ([None, None], Some(p)) = ([self.sides[0].tank, self.sides[1].tank], page) {
             self.active = 0;
-            self.pick(p.0);
+            self.pick(db, p.0);
         }
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Duel").size(26.0).strong());
             ui.selectable_value(&mut self.ranking, false, "Two tanks");
             ui.selectable_value(&mut self.ranking, true, "Top 10").on_hover_text("The tanks of a tier that win the most duels");
-            if !self.ranking && ui.button("Swap sides").clicked() {
-                self.sides.swap(0, 1);
-            }
         });
         if self.ranking {
             let like = self.sides[self.active].tank.map(|i| db.tanks[i].tier);
             if let Some(i) = self.top.show(ui, db, install, like) {
-                self.pick(i);
+                self.pick(db, i);
             }
             return;
         }
         let width = ui.available_width().min(940.0);
-        let half = (width - 12.0) / 2.0;
-        let mut picked = [None, None];
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            for k in 0..2 {
-                let on = self.active == k;
-                let frame = egui::Frame::new()
-                    .fill(Color32::from_rgb(27, 32, 39))
-                    .stroke(Stroke::new(1.5, if on { SIDES[k] } else { Color32::from_gray(50) }))
-                    .corner_radius(6)
-                    .inner_margin(10);
-                frame.show(ui, |ui| {
-                    ui.set_width(half - 23.0);
-                    ui.vertical(|ui| picked[k] = self.side(ui, db, k, page, plan));
-                });
-            }
-        });
+        self.names(ui, db, width);
+        let picked = [0, 1].map(|k| self.fitted(db, k));
         let [Some(a), Some(b)] = picked else {
-            ui.label(RichText::new("Click a tank in the list on the left to fill the outlined side.").weak());
+            ui.add_space(8.0);
+            ui.label(RichText::new(format!("Now click the {} tank in the list on the left.", ["first", "second"][self.active])).size(16.0));
             return;
         };
         let two = [a, b];
         let tanks = two.each_ref().map(|x| &db.tanks[x.0]);
-        let [Some(sa), Some(sb)] = [0, 1].map(|k| tanks[k].stats(two[k].1, &two[k].2)) else { return };
+        let [Some(mut sa), Some(mut sb)] = [0, 1].map(|k| tanks[k].stats(two[k].1, &two[k].2)) else { return };
+        self.sides[0].crew.apply(&mut sa, &db.catalog.crew_skills);
+        self.sides[1].crew.apply(&mut sb, &db.catalog.crew_skills);
         let s = [&sa, &sb];
 
         // ---- spotting
@@ -202,8 +249,7 @@ impl Duel {
             let (side, m, class) = (&self.sides[k], &two[k].2, tanks[k].class.game_tag());
             let paints = db.catalog.paints.get(class).map(Vec::as_slice).unwrap_or(&[]);
             let paint = side.paint.checked_sub(1).and_then(|p| paints.get(p)).copied().unwrap_or(0.0);
-            let c = spot::camo(s[k], [m.camo_still_add(class), m.camo_moving_add(class)], self.skill as f64 * db.catalog.camo_skill, paint);
-            (if side.moving { c.moving } else { c.still }) * if side.fired { c.fired } else { 1.0 } + if side.bush { self.bush / 100.0 } else { 0.0 }
+            hiding(side, s[k], [m.camo_still_add(class), m.camo_moving_add(class)], db.catalog.camo_skill, paint, self.bush / 100.0)
         });
         let sees = [0, 1].map(|k| spot::distance(s[k].view_range, camo[1 - k]));
 
@@ -218,13 +264,17 @@ impl Duel {
             })
         });
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let clean = fight(s, [1.0, 1.0]);
         let name = |k: usize| RichText::new(&tanks[k].name).size(17.0).strong().color(SIDES[k]);
         let say = |ui: &mut Ui, title: &str, tip: &str, what: Result<(usize, String), String>| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                ui.add_sized([170.0, 22.0], egui::Label::new(RichText::new(title).weak())).on_hover_text(tip);
+                let (rect, hit) = ui.allocate_exact_size(vec2(150.0, 22.0), Sense::hover());
+                ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, title, FontId::proportional(14.0), Color32::from_gray(150));
+                if !tip.is_empty() {
+                    hit.on_hover_text(tip);
+                }
                 match what {
                     Ok((k, rest)) => {
                         ui.label(name(k));
@@ -237,7 +287,9 @@ impl Duel {
             });
         };
         let ahead = sees[0] - sees[1];
-        say(ui, "Who sees first", "With what's set above for each side. Closer than 50 m everyone is seen.", if ahead.abs() < 0.5 { Err("Both at the same distance".into()) } else { Ok(((ahead < 0.0) as usize, format!("sees first, {:.0} m earlier", ahead.abs()))) });
+        let top = ui.cursor().top();
+        let first = if ahead.abs() < 0.5 { Err("Both at the same distance".into()) } else { Ok(((ahead < 0.0) as usize, format!("sees first, {:.0} m earlier", ahead.abs()))) };
+        say(ui, "Who sees first", "With each side's setup below. Closer than 50 m everyone is seen.", first.clone());
         let result = |f: &Fight| match f.end {
             End::Wins(k, hp) => Ok((k, format!("wins with {} HP left", thousands(hp)))),
             End::Both => Err("Both die at the same moment".into()),
@@ -254,6 +306,7 @@ impl Duel {
             _ if he => say(ui, "Front to front", "", Err("Not worked out for HE, it also hurts without going in".into())),
             _ => say(ui, "Front to front", "", Err("No armor model for one of them".into())),
         }
+        let verdict = egui::Rect::from_min_max(pos2(ui.min_rect().left(), top), pos2(ui.min_rect().left() + width, ui.cursor().top()));
         ui.add_space(6.0);
 
         // ---- side by side
@@ -265,23 +318,37 @@ impl Duel {
         let both = |f: &dyn Fn(usize) -> (f64, String)| [f(0), f(1)];
         let rows: Vec<(String, bool, [(f64, String); 2])> = vec![
             ("Sees the other from".into(), true, both(&|k| n(sees[k], 0, " m"))),
-            ("View range".into(), true, both(&|k| n(s[k].view_range, 0, " m"))),
-            ("Concealment".into(), true, both(&|k| n(camo[k] * 100.0, 1, "%"))),
             ("Time to kill".into(), false, both(&|k| clean.times[k].map_or(missing(), |t| n(t, 1, " s")))),
             ("Shots to kill".into(), false, both(&|k| clean.shots[k].map_or(missing(), |t| n(t as f64, 0, "")))),
             ("Frontal shots that go in".into(), true, both(&|k| through[k].map_or(missing(), |t| n(t * 100.0, 0, "%")))),
-            ("Health".into(), true, both(&|k| (s[k].hp, thousands(s[k].hp)))),
             ("DPM".into(), true, both(&|k| (s[k].dpm, thousands(s[k].dpm)))),
             ("Damage".into(), true, both(&|k| n(s[k].damage, 0, ""))),
-            ("Penetration".into(), true, both(&|k| n(s[k].pen_near, 0, " mm"))),
+            ("Health".into(), true, both(&|k| (s[k].hp, thousands(s[k].hp)))),
             ("Reload".into(), false, both(&|k| n(s[k].reload, 2, " s"))),
+            ("View range".into(), true, both(&|k| n(s[k].view_range, 0, " m"))),
+            ("Concealment".into(), true, both(&|k| n(camo[k] * 100.0, 1, "%"))),
+            ("Penetration".into(), true, both(&|k| n(s[k].pen_near, 0, " mm"))),
             ("Aim time".into(), false, both(&|k| n(s[k].aim_time, 2, " s"))),
+            ("Dispersion moving".into(), false, both(&|k| n(s[k].disp_move, 3, ""))),
+            ("Dispersion turning turret".into(), false, both(&|k| n(s[k].disp_turret, 3, ""))),
+            ("Dispersion after a shot".into(), false, both(&|k| n(s[k].disp_after_shot, 2, ""))),
+            ("Turret traverse".into(), true, both(&|k| n(s[k].turret_traverse, 1, "°/s"))),
+            ("Hull traverse".into(), true, both(&|k| n(s[k].hull_traverse, 1, "°/s"))),
+            ("Track repair".into(), false, both(&|k| n(s[k].track_repair, 2, " s"))),
             ("Top speed".into(), true, both(&|k| n(s[k].speed_forward, 0, " km/h"))),
             (format!("0 to {mark:.0} km/h, {ground}"), false, both(&|k| runs[k].time_to(mark).map_or(missing(), |t| n(t, 1, " s")))),
         ];
-        for (label, higher, v) in &rows {
+        let (main, more) = rows.split_at(MAIN_ROWS);
+        for (label, higher, v) in main {
             versus(ui, width, label, *higher, v);
         }
+        egui::CollapsingHeader::new("More stats").id_salt("duel more").show_unindented(ui, |ui| {
+            for (label, higher, v) in more {
+                versus(ui, width, label, *higher, v);
+            }
+        });
+
+        self.setups(ui, db, width, icons, page, plan);
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -293,93 +360,220 @@ impl Duel {
         accel::graph(ui, &[(&tanks[0].name, SIDES[0], &runs[0]), (&tanks[1].name, SIDES[1], &runs[1])], vec2(width.min(560.0), 190.0));
         ui.label(RichText::new("The speeding up is an estimate: how much rolling slows a tank isn't in the game files.").weak().small());
 
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Camouflage crew skill, both").on_hover_text("Each level makes the tank's own concealment better.");
-            ui.add(egui::Slider::new(&mut self.skill, 0..=7));
-            ui.add_space(12.0);
-            ui.label("Bush").on_hover_text("How much a bush adds. The game doesn't say, and bushes differ. 50% is what community tools count for a usual one.");
-            ui.add(egui::Slider::new(&mut self.bush, 0.0..=80.0).suffix("%").fixed_decimals(0));
-            ui.label(RichText::new("estimate").weak());
-        });
+        // the answer stays in sight while the setup below it is being changed
+        let view = ui.clip_rect();
+        if verdict.bottom() < view.top() + 8.0 {
+            let bar = egui::Rect::from_min_size(pos2(verdict.left(), view.top()), vec2(width, 34.0));
+            let hit = ui.interact(bar, ui.scope_id().with("duel bar"), Sense::click()).on_hover_text("Back to the result").on_hover_cursor(egui::CursorIcon::PointingHand);
+            if hit.clicked() {
+                ui.scroll_to_rect(verdict.expand(60.0), Some(egui::Align::Min));
+            }
+            let p = ui.painter();
+            p.rect(bar, 0, Color32::from_rgb(20, 24, 30), Stroke::new(1.0, Color32::from_gray(60)), egui::StrokeKind::Inside);
+            let half = bar.width() / 2.0;
+            let short = |at: f32, what: Result<(usize, String), String>| {
+                let (color, text) = match what {
+                    Ok((k, rest)) => (SIDES[k], format!("{} {rest}", tanks[k].name)),
+                    Err(text) => (Color32::from_gray(200), text),
+                };
+                p.with_clip_rect(egui::Rect::from_min_size(pos2(at, bar.top()), vec2(half - 12.0, bar.height())).intersect(view)).text(pos2(at, bar.center().y), Align2::LEFT_CENTER, text, FontId::proportional(14.0), color);
+            };
+            short(bar.left() + 12.0, result(&clean));
+            short(bar.left() + half + 6.0, first);
+        }
     }
 
-    /// One tank's card. Gives the tank, its modules and what its setup does.
-    fn side(&mut self, ui: &mut Ui, db: &Db, k: usize, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<Setup>) -> Option<(usize, Loadout, Mods)> {
-        let on = self.active == k;
-        let i = self.sides[k].tank;
+    /// The two tanks, big, with the swap between them. Clicking one makes the list change it.
+    fn names(&mut self, ui: &mut Ui, db: &Db, width: f32) {
+        const SWAP: f32 = 40.0;
+        let half = (width - SWAP) / 2.0;
+        let mut swap = false;
         ui.horizontal(|ui| {
-            match i.map(|i| &db.tanks[i]) {
-                Some(t) => ui.label(RichText::new(format!("{} {}", roman(t.tier), t.name)).size(18.0).strong().color(SIDES[k])),
-                None => ui.label(RichText::new("No tank yet").size(18.0).weak()),
-            };
-            if on {
-                ui.label(RichText::new("⏴ pick from the list").weak());
-            } else if ui.small_button(if i.is_some() { "Change" } else { "Pick" }).on_hover_text("Then click a tank in the list on the left").clicked() {
-                self.active = k;
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for k in 0..2 {
+                let on = self.active == k;
+                let (rect, hit) = ui.allocate_exact_size(vec2(half, 50.0), Sense::click());
+                let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click, then pick a tank in the list on the left");
+                let fill = if on || hit.hovered() { Color32::from_rgb(34, 40, 49) } else { Color32::from_rgb(27, 32, 39) };
+                let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                p.rect(rect, 6, fill, Stroke::new(if on { 2.0 } else { 1.0 }, if on { SIDES[k] } else { Color32::from_gray(50) }), egui::StrokeKind::Inside);
+                let (text, color) = match self.sides[k].tank.map(|i| &db.tanks[i]) {
+                    Some(t) => (format!("{} {}", roman(t.tier), t.name), SIDES[k]),
+                    None => ("Pick a tank".into(), Color32::from_gray(150)),
+                };
+                p.text(rect.left_center() + vec2(14.0, -8.0), Align2::LEFT_CENTER, text, FontId::proportional(18.0), color);
+                let hint = if on { "the list on the left changes this one" } else { "click to change" };
+                p.text(rect.left_center() + vec2(14.0, 13.0), Align2::LEFT_CENTER, hint, FontId::proportional(12.0), Color32::from_gray(140));
+                if hit.clicked() {
+                    self.active = k;
+                }
+                if k == 0 {
+                    ui.allocate_ui_with_layout(vec2(SWAP, 50.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
+                        swap = ui.add(egui::Button::new(RichText::new("⇄").size(20.0)).frame(false)).on_hover_text("Swap sides").clicked();
+                    });
+                }
             }
         });
-        let i = i?;
-        let t: &Tank = &db.tanks[i];
+        if swap {
+            self.sides.swap(0, 1);
+        }
+    }
+
+    /// One side's tank, its modules and what its setup does.
+    fn fitted(&mut self, db: &Db, k: usize) -> Option<(usize, Loadout, Mods)> {
         let s = &mut self.sides[k];
-        let page = page.filter(|p| p.0 == i);
-        if page.is_none() && s.kit == Kit::Page {
-            s.kit = Kit::None;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Setup").weak());
-            ui.selectable_value(&mut s.kit, Kit::None, "None").on_hover_text("Top modules, no equipment or provisions");
-            ui.selectable_value(&mut s.kit, Kit::Best, "Best").on_hover_text("Top modules and the best setup from its Tankopedia page");
-            if page.is_some() {
-                ui.selectable_value(&mut s.kit, Kit::Page, "Mine").on_hover_text("The modules and setup you picked on its Tankopedia page");
+        let t = &db.tanks[s.tank?];
+        let shells = &t.turrets.get(s.loadout.turret)?.guns.get(s.loadout.gun)?.shells;
+        s.loadout.shell = s.loadout.shell.min(shells.len().saturating_sub(1));
+        Some((s.tank?, s.loadout, db.catalog.build(t, &s.setup)))
+    }
+
+    fn setups(&mut self, ui: &mut Ui, db: &Db, width: f32, icons: &mut Icons, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<Setup>) {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SETUP").size(12.0).strong().color(Color32::WHITE));
+            ui.add_space(6.0);
+            let nothing = ui.button("Nothing on both").on_hover_text("Top modules, nothing fitted").clicked();
+            let best = ui.button("★ Best on both").on_hover_text("Top modules and the best setup from each tank's Tankopedia page").clicked();
+            for s in &mut self.sides {
+                let (Some(i), true) = (s.tank, nothing || best) else { continue };
+                s.loadout = db.tanks[i].top_loadout();
+                s.setup = if best { plan(i).unwrap_or_default() } else { Setup::default() };
             }
+            ui.add_space(10.0);
+            ui.label("A bush adds").on_hover_text("An estimate: the game doesn't say, and bushes differ. 50% is what community tools count for a usual one. Two bushes count twice.");
+            ui.add(egui::Slider::new(&mut self.bush, 0.0..=80.0).suffix("%").fixed_decimals(0));
         });
-        if s.kit == Kit::Best && s.best.as_ref().is_none_or(|b| b.0 != i) {
-            s.best = Some((i, plan(i).unwrap_or_default()));
-        }
-        let none = Setup::default();
-        let (mut l, setup) = match (s.kit, page, &s.best) {
-            (Kit::Page, Some(p), _) => (p.1, p.2),
-            (Kit::Best, _, Some(b)) => (t.top_loadout(), &b.1),
-            _ => (t.top_loadout(), &none),
+        let mut card = |ui: &mut Ui, k: usize, wide: f32| {
+            let frame = egui::Frame::new().fill(Color32::from_rgb(27, 32, 39)).stroke(Stroke::new(1.0, Color32::from_gray(50))).corner_radius(6).inner_margin(10);
+            frame.show(ui, |ui| {
+                ui.set_width(wide - 22.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.vertical(|ui| self.side(ui, db, k, icons, page, plan));
+            });
         };
-        let shells = &t.turrets.get(l.turret)?.guns.get(l.gun)?.shells;
-        s.shell = s.shell.min(shells.len().saturating_sub(1));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Shell").weak());
-            for (n, sh) in shells.iter().enumerate() {
-                ui.selectable_value(&mut s.shell, n, sh.kind_short()).on_hover_text(&sh.name);
+        let half = (width - 12.0) / 2.0;
+        if half < 455.0 {
+            // no room for the equipment twice in one row
+            card(ui, 0, width);
+            card(ui, 1, width);
+        } else {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                card(ui, 0, half);
+                card(ui, 1, half);
+            });
+        }
+    }
+
+    /// One tank's setup.
+    fn side(&mut self, ui: &mut Ui, db: &Db, k: usize, icons: &mut Icons, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<Setup>) {
+        let s = &mut self.sides[k];
+        let Some(i) = s.tank else { return };
+        let t: &Tank = &db.tanks[i];
+        ui.label(RichText::new(&t.name).size(16.0).strong().color(SIDES[k]));
+        row(ui, "Fitted", "", |ui| {
+            if ui.button("Nothing").on_hover_text("Top modules, nothing fitted").clicked() {
+                (s.loadout, s.setup) = (t.top_loadout(), Setup::default());
+            }
+            if ui.button("★ Best").on_hover_text("Top modules and the best setup from its Tankopedia page").clicked() {
+                (s.loadout, s.setup) = (t.top_loadout(), plan(i).unwrap_or_default());
+            }
+            if let Some(p) = page.filter(|p| p.0 == i) {
+                if ui.button("Mine").on_hover_text("The modules and setup you picked on its Tankopedia page").clicked() {
+                    (s.loadout, s.setup) = (p.1, p.2.clone());
+                }
             }
         });
-        l.shell = s.shell;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("It's").weak());
-            ui.selectable_value(&mut s.moving, false, "Still");
-            ui.selectable_value(&mut s.moving, true, "Driving");
-            ui.separator();
-            ui.toggle_value(&mut s.bush, "Behind a bush").on_hover_text("An opaque one that covers the whole tank. Back up about 15 m from it and it keeps hiding you when you fire.");
-            ui.toggle_value(&mut s.fired, "Just fired");
+        if t.turrets.len() > 1 || t.engines.len() > 1 || t.chassis.len() > 1 || t.turrets.iter().any(|x| x.guns.len() > 1) {
+            row(ui, "Modules", "", |ui| modules(ui, t, &mut s.loadout, k));
+        }
+        if let Some(gun) = t.turrets.get(s.loadout.turret).and_then(|x| x.guns.get(s.loadout.gun)) {
+            row(ui, "Shell", "", |ui| {
+                for (n, sh) in gun.shells.iter().enumerate() {
+                    ui.selectable_value(&mut s.loadout.shell, n, sh.kind_short()).on_hover_text(&sh.name);
+                }
+            });
+        }
+        row(ui, "Movement", "", |ui| {
+            for (n, (name, tip)) in MOVES.iter().enumerate() {
+                ui.selectable_value(&mut s.moves, n, *name).on_hover_text(*tip);
+            }
+        });
+        row(ui, "Cover", "", |ui| {
+            for (n, name) in ["Open", "Bush", "Double bush"].iter().enumerate() {
+                ui.selectable_value(&mut s.bushes, n, *name);
+            }
+            ui.checkbox(&mut s.fired, "Firing").on_hover_text("Its own camouflage drops for a moment, and the bush nearest to it stops counting.");
         });
         let paints = db.catalog.paints.get(t.class.game_tag()).map(Vec::as_slice).unwrap_or(&[]);
         s.paint = s.paint.min(paints.len());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Camouflage").weak());
+        row(ui, "Camouflage", "The paint, not the crew skill", |ui| {
             ui.selectable_value(&mut s.paint, 0, "None");
             for (n, v) in paints.iter().enumerate() {
                 ui.selectable_value(&mut s.paint, n + 1, format!("+{:.0}%", v * 100.0));
             }
         });
-        Some((i, l, db.catalog.build(t, setup)))
+        row(ui, "Crew skills", "All at this level. Counted: Camouflage, Smooth Ride, Smooth Turn, Smooth Turret Traverse, Soft Recoil, Clutch Braking and Repairs.\n\nNot counted: skills that are only a chance (Hasty Shot, Penetration Boost, Sniper, Precision Fire), the damaged-module ones (Robustness, Firefighting), and Rage, Adrenaline Rush and Breakthrough, which need a kill, less than 15% HP or two enemies close by.", |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for n in 0..=7 {
+                ui.selectable_value(&mut s.crew.level, n, if n == 0 { "Off".to_string() } else { n.to_string() });
+            }
+        });
+        row(ui, "Only when", "Two skills that work only then", |ui| {
+            ui.checkbox(&mut s.crew.alone, "Last one alive").on_hover_text("Deadly Accuracy works once all your allies are dead: more view range, faster aiming.");
+            ui.checkbox(&mut s.crew.close, "Enemy within 30 m").on_hover_text("Close Combat Master works then: the turret turns faster.");
+        });
+        ui.add_space(4.0);
+        garage::tiles(ui, db, t, s.loadout, &mut s.setup, icons);
     }
 
     /// For screenshots.
     #[cfg(debug_assertions)]
-    pub fn demo(&mut self, a: usize, b: usize) {
+    pub fn demo(&mut self, db: &Db, a: usize, b: usize) {
         self.clear();
-        self.pick(a);
-        self.pick(b);
+        self.pick(db, a);
+        self.pick(db, b);
         self.ranking = std::env::var("BLITZKIT_DEMO_TOP").is_ok();
     }
+}
+
+/// A setting: its name on the left, the choices lined up next to it.
+fn row(ui: &mut Ui, label: &str, tip: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        let (rect, hit) = ui.allocate_exact_size(vec2(82.0, ui.spacing().interact_size.y), Sense::hover());
+        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(13.0), Color32::from_gray(150));
+        if !tip.is_empty() {
+            hit.on_hover_text(tip);
+        }
+        ui.vertical(|ui| ui.horizontal_wrapped(add));
+    });
+}
+
+/// Turret, gun, engine and tracks, for tanks that have a choice.
+fn modules(ui: &mut Ui, t: &Tank, l: &mut Loadout, k: usize) {
+    let pick = |ui: &mut Ui, what: &str, now: &mut usize, names: Vec<String>| {
+        *now = (*now).min(names.len().saturating_sub(1));
+        if names.len() > 1 {
+            egui::ComboBox::from_id_salt((what, k)).selected_text(&names[*now]).width(150.0).show_ui(ui, |ui| {
+                for (n, name) in names.iter().enumerate() {
+                    ui.selectable_value(now, n, name);
+                }
+            });
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        let turret = l.turret;
+        pick(ui, "turret", &mut l.turret, t.turrets.iter().map(|x| x.name.clone()).collect());
+        if turret != l.turret {
+            l.gun = usize::MAX;
+        }
+        if let Some(x) = t.turrets.get(l.turret) {
+            pick(ui, "gun", &mut l.gun, x.guns.iter().map(|x| x.name.clone()).collect());
+        }
+        pick(ui, "engine", &mut l.engine, t.engines.iter().map(|x| x.name.clone()).collect());
+        pick(ui, "tracks", &mut l.chassis, t.chassis.iter().map(|x| x.name.clone()).collect());
+    });
 }
 
 /// Two numbers with bars growing out from the label between them.
@@ -428,6 +622,41 @@ mod tests {
         let camo = s.each_ref().map(|s| spot::camo(s, [0.0; 2], 7.0 * db.catalog.camo_skill, 0.0).still);
         let sees = [0, 1].map(|k| spot::distance(s[k].view_range, camo[1 - k]).round());
         assert_eq!(sees, [235.0, 190.0]);
+    }
+
+    /// Moving, bushes and firing, and what the crew does. Needs BLITZ_PATH.
+    #[test]
+    fn hiding_and_crew() {
+        let Ok(p) = std::env::var("BLITZ_PATH") else { return };
+        let db = crate::data::load(std::path::Path::new(&p)).unwrap();
+        for key in ["soft_recoil", "smooth_driving", "smooth_turret", "smooth_turn", "virtuoso", "close_combat_master", "deadly_accuracy", "repair"] {
+            assert!(db.catalog.crew_skills.get(key).is_some_and(|v| (0.005..0.1).contains(v)), "{key}: {:?}", db.catalog.crew_skills.get(key));
+        }
+        let Some(t) = db.tanks.iter().find(|t| t.key == "Leopard1") else { return };
+        let s = t.stats(t.top_loadout(), &Mods::default()).unwrap();
+        let hide = |f: &dyn Fn(&mut Side)| {
+            let mut side = Side::default();
+            f(&mut side);
+            hiding(&side, &s, [0.1, 0.05], db.catalog.camo_skill, 0.0, 0.5)
+        };
+        let still = hide(&|_| {});
+        assert!((still - hide(&|s| s.moves = 1) - 0.05).abs() < 1e-9);
+        assert!(hide(&|s| s.moves = 0) < still);
+        assert!((hide(&|s| s.bushes = 2) - still - 1.0).abs() < 1e-9);
+        assert_eq!(hide(&|s| (s.bushes, s.fired) = (1, true)), hide(&|s| s.fired = true));
+        assert!(hide(&|s| s.crew.level = 0) < still);
+
+        let with = |crew: Crew| {
+            let mut x = t.stats(t.top_loadout(), &Mods::default()).unwrap();
+            crew.apply(&mut x, &db.catalog.crew_skills);
+            x
+        };
+        let off = with(Crew { level: 0, alone: true, close: true });
+        assert_eq!((off.disp_move, off.view_range, off.turret_traverse), (s.disp_move, s.view_range, s.turret_traverse));
+        let full = with(Crew::default());
+        assert!((full.disp_move / s.disp_move - 0.93).abs() < 1e-6 && (full.disp_turret / s.disp_turret - 0.86).abs() < 1e-6);
+        assert_eq!(full.view_range, s.view_range);
+        assert!((with(Crew { alone: true, ..Crew::default() }).view_range / s.view_range - 1.07).abs() < 1e-6);
     }
 
     /// Every tank's magazine and reloads agree with its DPM in a long fight.

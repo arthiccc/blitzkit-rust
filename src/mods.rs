@@ -302,6 +302,8 @@ pub struct Catalog {
     pub repair_skill: f64,
     /// extra camo from each level of the Camouflage skill, 0.03 = +3%
     pub camo_skill: f64,
+    /// what each level of the other crew skills does, by key, 0.01 = 1%
+    pub crew_skills: HashMap<&'static str, f64>,
     /// class -> what a camo paint adds, weakest first. Which one a paint gives depends on the paint.
     pub paints: HashMap<String, Vec<f64>>,
     /// skills tanks get in special modes, by key
@@ -450,6 +452,22 @@ pub fn load_catalog(common: &Path, strings: &Strings) -> (Catalog, Vec<String>) 
             let level = |tag: &str| doc.descendants().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()?.trim().parse::<f64>().ok());
             cat.repair_skill = 7.0 * level("repairSpeedFactorPerLevel").unwrap_or(0.0);
             cat.camo_skill = level("camouflageFactorPerLevel").unwrap_or(0.0);
+            // several skills use the same tag, so these go by the skill they're in
+            for (skill, tag) in [
+                ("soft_recoil", "shotDispersionFactorPerLevel"),
+                ("smooth_driving", "shotDispersionFactorPerLevel"),
+                ("smooth_turret", "shotDispersionFactorPerLevel"),
+                ("smooth_turn", "shotDispersionFactorPerLevel"),
+                ("virtuoso", "rotationSpeedFactorPerLevel"),
+                ("close_combat_master", "turretRotationSpeedFactorPerLevel"),
+                ("deadly_accuracy", "visionRadiusFactorPerLevel"),
+                ("repair", "repairSpeedFactorPerLevel"),
+            ] {
+                let v = doc.descendants().find(|n| n.has_tag_name(skill)).and_then(|n| child_text(n, tag)).and_then(|t| t.trim().parse().ok());
+                if let Some(v) = v {
+                    cat.crew_skills.insert(skill, v);
+                }
+            }
         }
     }
     if let Some(src) = read("camouflages.xml") {

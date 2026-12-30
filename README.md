@@ -76,6 +76,7 @@ full 49s demo: [docs/demo.mp4](docs/demo.mp4) (recorded on a test copy w/ 17 us 
 
 **duel**
 - two tanks: who sees who first, who wins and w/ how much HP left, how many frontal shots really pen, how fast they pick up speed
+- modules, equipment, provisions, consumables, cover and crew skills for each side
 - top 10 duelists of every tier, w/ a type filter
 
 **crew voices**

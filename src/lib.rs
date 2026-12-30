@@ -511,7 +511,9 @@ impl App {
                         if let Some(b) = std::env::var("BLITZKIT_DEMO_TAB").ok().as_deref().and_then(|v| v.strip_prefix("duel:")) {
                             self.tab = Tab::Duel;
                             if let Some(b) = self.db.as_ref().and_then(|d| d.tanks.iter().position(|t| t.key == b)) {
-                                self.duel.demo(i, b);
+                                if let Some(db) = &self.db {
+                                    self.duel.demo(db, i, b);
+                                }
                             }
                         }
                         if std::env::var("BLITZKIT_DEMO_TAB").as_deref() == Ok("bait") {
@@ -934,7 +936,7 @@ impl App {
                 }
             });
             match clicked {
-                Some(i) if duel => self.list_open = !self.duel.pick(i),
+                Some(i) if duel => self.list_open = !self.duel.pick(db, i),
                 Some(i) => self.select(i),
                 None => {}
             }
@@ -952,6 +954,7 @@ impl App {
                 ui,
                 db,
                 &install,
+                &mut self.icons,
                 page,
                 &mut |i, l, armor_f| {
                     let t = &db.tanks[i];

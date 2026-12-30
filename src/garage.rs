@@ -90,6 +90,20 @@ pub fn show(
     ui.data_mut(|d| d.insert_temp(hover_id, Hover(now)));
 }
 
+/// Only the tiles: equipment, provisions and consumables, one under the other.
+pub fn tiles(ui: &mut Ui, db: &Db, t: &Tank, loadout: Loadout, setup: &mut Setup, icons: &mut Icons) {
+    let mut page = Page { db, t, icons, plan: None, hovered: None };
+    let mut focus = None;
+    page.equipment(ui, setup, &mut focus);
+    ui.add_space(8.0);
+    page.fitted(ui, loadout, setup, &mut focus);
+    // no panel here to explain it
+    if let Some(it) = page.hovered.as_ref().and_then(|f| page.find(f)) {
+        let text = format!("{}\n{}", it.name, it.text(t.class));
+        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("tile tip"), egui::PopupAnchor::Pointer).gap(14.0).show(|ui| ui.label(text));
+    }
+}
+
 #[derive(Clone, Default)]
 struct Hover(Option<Focus>);
 
@@ -236,14 +250,18 @@ impl Page<'_> {
     }
 
     fn supplies(&mut self, ui: &mut Ui, loadout: &mut Loadout, setup: &mut Setup, focus: &mut Option<Focus>) {
-        let ext = self.t.extended_tags(*loadout);
+        self.ammo(ui, loadout);
+        ui.add_space(8.0);
+        self.fitted(ui, *loadout, setup, focus);
+    }
+
+    fn fitted(&mut self, ui: &mut Ui, loadout: Loadout, setup: &mut Setup, focus: &mut Option<Focus>) {
+        let ext = self.t.extended_tags(loadout);
         let db = self.db;
         // a module change can make a fitted item unavailable
         setup.provisions.retain(|k| db.catalog.provisions.iter().any(|p| &p.key == k && p.available_for(self.t, &ext)));
         setup.consumables.retain(|k| db.catalog.consumables.iter().any(|p| &p.key == k && p.available_for(self.t, &ext)));
 
-        self.ammo(ui, loadout);
-        ui.add_space(8.0);
         let slots = self.t.provision_slots as usize;
         if heading(ui, "PROVISIONS", &format!("{}/{slots}", setup.provisions.len())).clicked() {
             setup.provisions.clear();
