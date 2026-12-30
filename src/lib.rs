@@ -962,7 +962,7 @@ impl App {
                     let raw = models.entry(i).or_insert_with(|| armor::load_raw(&install, t));
                     raw.as_ref().ok().map(|r| armor::assemble(r, t, l, armor_f))
                 },
-                &mut |i| make_plan(db, &install, &mut models.borrow_mut(), targets, i, db.tanks[i].top_loadout(), guide::Goal::AllRound).map(|p| p.setup),
+                &mut |i| make_plan(db, &install, &mut models.borrow_mut(), targets, i, db.tanks[i].top_loadout(), guide::Goal::AllRound),
             );
         });
     }

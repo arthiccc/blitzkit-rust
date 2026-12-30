@@ -88,6 +88,8 @@ pub struct Duel {
     /// the side a click in the tank list fills
     active: usize,
     bush: f64,
+    /// the best setup of a tank and why, once it was asked for
+    plans: HashMap<usize, Option<guide::Plan>>,
     ground: usize,
     /// share of frontal shots that go in, by everything it depends on
     fronts: HashMap<String, Option<f64>>,
@@ -98,7 +100,7 @@ pub struct Duel {
 
 impl Default for Duel {
     fn default() -> Self {
-        Duel { sides: Default::default(), active: 0, bush: 50.0, ground: 1, fronts: HashMap::new(), top: Top::default(), ranking: false }
+        Duel { sides: Default::default(), active: 0, plans: HashMap::new(), bush: 50.0, ground: 1, fronts: HashMap::new(), top: Top::default(), ranking: false }
     }
 }
 
@@ -210,7 +212,7 @@ impl Duel {
         icons: &mut Icons,
         page: Option<Page>,
         plates: &mut dyn FnMut(usize, Loadout, f32) -> Option<Vec<Plate>>,
-        plan: &mut dyn FnMut(usize) -> Option<Setup>,
+        plan: &mut dyn FnMut(usize) -> Option<guide::Plan>,
     ) {
         if let ([None, None], Some(p)) = ([self.sides[0].tank, self.sides[1].tank], page) {
             self.active = 0;
@@ -428,17 +430,39 @@ impl Duel {
         Some((s.tank?, s.loadout, db.catalog.build(t, &s.setup)))
     }
 
-    fn setups(&mut self, ui: &mut Ui, db: &Db, width: f32, icons: &mut Icons, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<Setup>) {
+    fn setups(&mut self, ui: &mut Ui, db: &Db, width: f32, icons: &mut Icons, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<guide::Plan>) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("SETUP").size(12.0).strong().color(Color32::WHITE));
             ui.add_space(6.0);
             let nothing = ui.button("Nothing on both").on_hover_text("Top modules, nothing fitted").clicked();
-            let best = ui.button("★ Best on both").on_hover_text("Top modules and the best setup from each tank's Tankopedia page").clicked();
+            let best = ui.button("★ Best on both");
+            if best.hovered() || best.clicked() {
+                for i in self.sides.iter().filter_map(|s| s.tank) {
+                    self.plans.entry(i).or_insert_with(|| plan(i));
+                }
+            }
+            let best = best
+                .on_hover_ui(|ui| {
+                    ui.set_max_width(460.0);
+                    ui.label("Top modules and the app's all-round pick for each tank. Hover ★ Best on one side to see why.");
+                    ui.add_space(4.0);
+                    ui.horizontal_top(|ui| {
+                        for (k, s) in self.sides.iter().enumerate() {
+                            let Some((t, Some(p))) = s.tank.and_then(|i| Some((&db.tanks[i], self.plans.get(&i)?.as_ref()))) else { continue };
+                            ui.vertical(|ui| {
+                                ui.set_width(215.0);
+                                ui.label(RichText::new(&t.name).strong().color(SIDES[k]));
+                                garage::contents(ui, db, t, &p.setup, None, icons);
+                            });
+                        }
+                    });
+                })
+                .clicked();
             for s in &mut self.sides {
                 let (Some(i), true) = (s.tank, nothing || best) else { continue };
                 s.loadout = db.tanks[i].top_loadout();
-                s.setup = if best { plan(i).unwrap_or_default() } else { Setup::default() };
+                s.setup = if best { self.plans.get(&i).and_then(|p| Some(p.as_ref()?.setup.clone())).unwrap_or_default() } else { Setup::default() };
             }
             ui.add_space(10.0);
             ui.label("A bush adds").on_hover_text("An estimate: the game doesn't say, and bushes differ. 50% is what community tools count for a usual one. Two bushes count twice.");
@@ -467,8 +491,8 @@ impl Duel {
     }
 
     /// One tank's setup.
-    fn side(&mut self, ui: &mut Ui, db: &Db, k: usize, icons: &mut Icons, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<Setup>) {
-        let s = &mut self.sides[k];
+    fn side(&mut self, ui: &mut Ui, db: &Db, k: usize, icons: &mut Icons, page: Option<Page>, plan: &mut dyn FnMut(usize) -> Option<guide::Plan>) {
+        let (s, plans) = (&mut self.sides[k], &mut self.plans);
         let Some(i) = s.tank else { return };
         let t: &Tank = &db.tanks[i];
         ui.label(RichText::new(&t.name).size(16.0).strong().color(SIDES[k]));
@@ -476,11 +500,32 @@ impl Duel {
             if ui.button("Nothing").on_hover_text("Top modules, nothing fitted").clicked() {
                 (s.loadout, s.setup) = (t.top_loadout(), Setup::default());
             }
-            if ui.button("★ Best").on_hover_text("Top modules and the best setup from its Tankopedia page").clicked() {
-                (s.loadout, s.setup) = (t.top_loadout(), plan(i).unwrap_or_default());
+            let best = ui.button("★ Best");
+            if best.hovered() || best.clicked() {
+                let p = plans.entry(i).or_insert_with(|| plan(i)).as_ref();
+                let best = best.on_hover_ui(|ui| {
+                    ui.set_max_width(430.0);
+                    let Some(p) = p else {
+                        ui.label("Couldn't work out a setup for this tank.");
+                        return;
+                    };
+                    ui.label("Top modules and the app's all-round pick, worked out from the tank's stats and armor. It's a suggestion, not what players vote for.");
+                    ui.add_space(4.0);
+                    garage::contents(ui, db, t, &p.setup, Some(&p.why), icons);
+                });
+                if best.clicked() {
+                    (s.loadout, s.setup) = (t.top_loadout(), p.map(|p| p.setup.clone()).unwrap_or_default());
+                }
             }
-            if let Some(p) = page.filter(|p| p.0 == i) {
-                if ui.button("Mine").on_hover_text("The modules and setup you picked on its Tankopedia page").clicked() {
+            // only when something was picked there
+            if let Some(p) = page.filter(|p| p.0 == i && *p.2 != Setup::default()) {
+                let mine = ui.button("From Tankopedia").on_hover_ui(|ui| {
+                    ui.set_max_width(300.0);
+                    ui.label("Copies what you picked yourself on this tank's Tankopedia page:");
+                    ui.add_space(4.0);
+                    garage::contents(ui, db, t, p.2, None, icons);
+                });
+                if mine.clicked() {
                     (s.loadout, s.setup) = (p.1, p.2.clone());
                 }
             }
@@ -508,10 +553,9 @@ impl Duel {
         });
         let paints = db.catalog.paints.get(t.class.game_tag()).map(Vec::as_slice).unwrap_or(&[]);
         s.paint = s.paint.min(paints.len());
-        row(ui, "Camouflage", "The paint, not the crew skill", |ui| {
-            ui.selectable_value(&mut s.paint, 0, "None");
+        row(ui, "Camouflage", "The paint on the tank, not the crew skill", |ui| {
             for (n, v) in paints.iter().enumerate() {
-                ui.selectable_value(&mut s.paint, n + 1, format!("+{:.0}%", v * 100.0));
+                paint(ui, icons, &mut s.paint, n + 1, *v);
             }
         });
         row(ui, "Crew skills", "All at this level. Counted: Camouflage, Smooth Ride, Smooth Turn, Smooth Turret Traverse, Soft Recoil, Clutch Braking and Repairs.\n\nNot counted: skills that are only a chance (Hasty Shot, Penetration Boost, Sniper, Precision Fire), the damaged-module ones (Robustness, Firefighting), and Rage, Adrenaline Rush and Breakthrough, which need a kill, less than 15% HP or two enemies close by.", |ui| {
@@ -535,6 +579,30 @@ impl Duel {
         self.pick(db, a);
         self.pick(db, b);
         self.ranking = std::env::var("BLITZKIT_DEMO_TOP").is_ok();
+    }
+}
+
+/// The game's own camouflage button. Clicking it paints the tank, clicking again takes it off.
+fn paint(ui: &mut Ui, icons: &mut Icons, now: &mut usize, n: usize, adds: f64) {
+    let on = *now == n;
+    let text = format!("+{:.0}%", adds * 100.0);
+    let (rect, hit) = ui.allocate_exact_size(vec2(74.0, 30.0), Sense::click());
+    hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("Camouflage {text}")));
+    let p = ui.painter();
+    let fill = if on { Color32::from_rgb(38, 78, 44) } else { Color32::from_rgb(48, 54, 62) };
+    p.rect(rect, 4, if hit.hovered() { fill.gamma_multiply(1.25) } else { fill }, Stroke::new(1.0, if on { BETTER } else { Color32::from_gray(66) }), egui::StrokeKind::Inside);
+    let tint = if on { Color32::WHITE } else { Color32::from_white_alpha(110) };
+    let mut left = rect.left() + 10.0;
+    if let Some(tex) = icons.picture(ui.ctx(), "Gfx/UI/Hangar/IconCamouflage", 36.0) {
+        // the picture has an empty edge
+        let at = egui::Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y + 1.0), vec2(36.0, 36.0));
+        ui.painter().image(tex.id(), at, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+        left = rect.left() + 34.0;
+    }
+    ui.painter().text(pos2(left, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(13.0), if on { Color32::WHITE } else { Color32::from_gray(170) });
+    let tip = if on { "Painted: hides better. Click to take it off." } else { "Not painted. Click to put a camouflage on." };
+    if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+        *now = if on { 0 } else { n };
     }
 }
 

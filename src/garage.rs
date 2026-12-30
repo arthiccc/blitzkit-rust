@@ -1,6 +1,8 @@
 //! The loadout screen: equipment, provisions, consumables and ammo as icon
 //! tiles with a detail panel, laid out like the in-game garage.
 
+use std::collections::HashMap;
+
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
@@ -88,6 +90,43 @@ pub fn show(
     });
     let now = page.hovered;
     ui.data_mut(|d| d.insert_temp(hover_id, Hover(now)));
+}
+
+/// What a setup has in it, item by item, with why each was picked when that's known.
+pub fn contents(ui: &mut Ui, db: &Db, t: &Tank, setup: &Setup, why: Option<&HashMap<String, String>>, icons: &mut Icons) {
+    let c = &db.catalog;
+    let preset = c.preset_for(t);
+    let device = |lvl: usize, cat: usize| {
+        let opt = (setup.equipment[lvl][cat] as usize).checked_sub(1)?;
+        c.devices.get(preset?.get(lvl)?.get(cat)?.get(opt)?)
+    };
+    let equipment = (0..3).flat_map(|cat| (0..3).filter_map(move |lvl| Some((lvl, cat)))).filter_map(|(lvl, cat)| device(lvl, cat)).collect();
+    let named = |keys: &[String], all: &'_ [Item]| -> Vec<usize> { keys.iter().filter_map(|k| all.iter().position(|x| &x.key == k)).collect() };
+    let provisions = named(&setup.provisions, &c.provisions).into_iter().map(|i| &c.provisions[i]).collect();
+    let consumables = named(&setup.consumables, &c.consumables).into_iter().map(|i| &c.consumables[i]).collect();
+    let groups: [(&str, Vec<&Item>); 3] = [("EQUIPMENT", equipment), ("PROVISIONS", provisions), ("CONSUMABLES", consumables)];
+    ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+    for (title, items) in groups {
+        ui.label(RichText::new(title).size(11.0).strong().color(Color32::WHITE));
+        if items.is_empty() {
+            ui.weak("nothing");
+        }
+        for it in items {
+            ui.horizontal_top(|ui| {
+                if let Some(tex) = icons.item(ui.ctx(), &it.icon, 26.0) {
+                    ui.image((tex.id(), Vec2::splat(26.0)));
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(&it.name).size(13.0).color(Color32::from_gray(235)));
+                    if let Some(why) = why.and_then(|w| w.get(&it.key)) {
+                        ui.label(RichText::new(why).size(11.5).weak());
+                    }
+                });
+            });
+        }
+        ui.add_space(4.0);
+    }
 }
 
 /// Only the tiles: equipment, provisions and consumables, one under the other.
